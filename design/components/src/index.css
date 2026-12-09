@@ -1,0 +1,117 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+/* UltraConsole · paleta A (acento azul) sobre el tema de HeroUI */
+.dark,
+[data-theme="dark"] {
+  --background: #0a0a0a;
+  --foreground: #ededed;
+
+  --surface: #111111;
+  --surface-secondary: #141414;
+  --surface-tertiary: #1a1a1a;
+  --overlay: #161616;
+  --muted: #a1a1a1;
+
+  --default: #1a1a1a;
+  --default-foreground: #ededed;
+  --default-hover: #202020;
+
+  --field-background: #0f0f0f;
+  --field-foreground: #ededed;
+  --field-placeholder: #6b6a66;
+  --field-border: #2a2a2a;
+
+  --accent: #3987e5;
+  --accent-foreground: #ffffff;
+  --accent-soft-foreground: #8eb8f2;
+  --success: #199e70;
+  --success-foreground: #ffffff;
+  --warning: #f2b72c;
+  --warning-foreground: #1a1200;
+  --danger: #e5484d;
+  --danger-foreground: #ffffff;
+
+  --border: #1f1f1f;
+  --separator: #1f1f1f;
+  --focus: #3987e5;
+  --backdrop: rgb(0 0 0 / 0.6);
+
+  --surface-shadow: none;
+  --field-shadow: none;
+  --overlay-shadow: 0 0 0 1px #2a2a2a, 0 16px 40px -12px rgb(0 0 0 / 0.8);
+}
+
+:root {
+  --radius: 0.375rem;
+  --field-radius: 0.375rem;
+  --field-border-width: 1px;
+  --tooltip-delay: 400ms;
+
+  --subtle: #7d7c76;
+  --border-strong: #2a2a2a;
+  --accent-text: #8eb8f2;
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+@theme inline {
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+  --color-subtle: var(--subtle);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-accent-text: var(--accent-text);
+}
+
+body {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Botones: rectangulares como Vercel; el principal es claro, no azul */
+.button {
+  border-radius: var(--radius);
+}
+.button--primary {
+  --button-bg: #f3f2ef;
+  --button-bg-hover: #ffffff;
+  --button-bg-pressed: #e6e5e1;
+  --button-fg: #0a0a0a;
+}
+.button--secondary {
+  --button-bg: #141414;
+  --button-bg-hover: #1a1a1a;
+  --button-bg-pressed: #1a1a1a;
+  --button-fg: #ededed;
+  box-shadow: inset 0 0 0 1px #2a2a2a;
+}
+.button--secondary:hover {
+  box-shadow: inset 0 0 0 1px #3a3a3a;
+}
+.button--ghost {
+  --button-fg: #a1a1a1;
+  --button-bg-hover: #161616;
+}
+.button--ghost:hover {
+  color: #ededed;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes caret {
+  50% { opacity: 0; }
+}
+.caret {
+  animation: caret 1s steps(1) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .caret { animation: none; }
+}
+
+/* Barras de desplazamiento discretas */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2a2a2a transparent;
+}
