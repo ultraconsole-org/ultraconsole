@@ -1,3 +1,4 @@
+import { PanelVersion } from "../version";
 import { Button, FieldError, Input, Label, Spinner, TextField } from "@heroui/react";
 import { IconCheck, IconEye, IconEyeOff } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -173,7 +174,7 @@ export function Invitacion() {
         </div>
       </main>
       <footer className="flex items-center justify-end px-8 py-5 text-xs text-subtle">
-        <span className="num">UltraConsole 0.1.0</span>
+        <PanelVersion />
       </footer>
     </div>
   );

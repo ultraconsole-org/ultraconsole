@@ -54,7 +54,7 @@ func (s *Server) routes() http.Handler {
 			writeJSON(w, 503, map[string]any{"ok": false, "error": "base de datos"})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "version": s.Version})
+		writeJSON(w, 200, map[string]any{"ok": true, "version": updater.Current.Version, "build": updater.Current.Build})
 	})
 	acc := &accountAPI{
 		svc:         s.Accounts,

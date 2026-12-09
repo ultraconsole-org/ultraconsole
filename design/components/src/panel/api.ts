@@ -64,3 +64,12 @@ export const api = {
 
 /** Mensaje para mostrar de cualquier error, sea del servidor o no. */
 export const messageOf = (e: unknown) => (e instanceof ApiError ? e.message : "Algo falló. Inténtalo de nuevo.");
+
+let versionCache: string | null = null;
+/** Versión del panel para los pies de página públicos (login, invitación). */
+export async function panelVersion(): Promise<string> {
+  if (versionCache) return versionCache;
+  const r = await fetch("/api/health").then((x) => x.json() as Promise<{ version?: string; build?: number }>);
+  versionCache = r.version ? (r.build ? `${r.version} · compilación ${r.build}` : r.version) : "";
+  return versionCache;
+}

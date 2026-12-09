@@ -1,3 +1,4 @@
+import { PanelVersion } from "../version";
 import { Button, FieldError, Input, InputOTP, Label, Spinner, TextField } from "@heroui/react";
 import { Check } from "../setup/ui";
 import { IconArrowLeft, IconDeviceMobile, IconEye, IconEyeOff, IconShieldLock } from "@tabler/icons-react";
@@ -72,7 +73,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         </div>
       </main>
       <footer className="flex items-center justify-end px-8 py-5 text-xs text-subtle">
-        <span className="num">UltraConsole 0.1.0</span>
+        <PanelVersion />
       </footer>
     </div>
   );
