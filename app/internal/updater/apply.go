@@ -283,6 +283,13 @@ func ApplyStaged(dataDir, staged, by string) error {
 	if !Newer(st.To, Current) {
 		return fail(fmt.Errorf("%s no es más nueva que la instalada (%s)", st.To, Current))
 	}
+	// El panel los descarga como archivos normales (0644); ya verificados y en la carpeta de root, se pueden
+	// ejecutar. Solo root escribe allí, así que entre la verificación y la ejecución no cambian.
+	for _, p := range bins {
+		if err := os.Chmod(p, 0o700); err != nil {
+			return fail(err)
+		}
+	}
 	if got, err := probe(bins[ArchAsset()]); err != nil {
 		return fail(err)
 	} else if got.Version != m.Version || got.Build != m.Build {
