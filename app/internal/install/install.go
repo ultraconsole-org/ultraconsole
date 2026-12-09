@@ -198,12 +198,11 @@ func Ask() (Answers, error) {
 			}),
 		),
 		huh.NewGroup(
-			huh.NewConfirm().Title("¿Actualizar el panel automáticamente?").
-				Description("Cada 6 horas el panel revisa si hay una versión estable nueva en GitHub. Antes de instalarla verifica\n"+
-					"su firma digital y su SHA-256, y respalda el binario, la configuración y la base de datos. Si el panel\n"+
-					"no arranca con la versión nueva, vuelve solo a la anterior. Los servidores de Minecraft no se reinician.\n"+
-					"Las versiones que traen cambios incompatibles nunca se instalan solas. Se puede cambiar en Ajustes del panel.").
-				Affirmative("Sí, automáticamente").Negative("No, solo avisarme").Value(&a.AutoUpdate),
+			huh.NewConfirm().Title("¿Descargar las versiones nuevas automáticamente?").
+				Description("Cada 6 horas el panel revisa si hay una versión estable nueva en GitHub. Si la hay, la descarga y\n"+
+					"verifica su firma digital y su SHA-256. Instalarla es siempre un comando que ejecutas tú: el panel lo\n"+
+					"muestra listo en Ajustes del panel → Actualizaciones. Se puede cambiar después.").
+				Affirmative("Sí, descargarlas").Negative("No, solo avisarme").Value(&a.AutoUpdate),
 		),
 		huh.NewGroup(
 			huh.NewConfirm().Title("El firewall (ufw) está activo. ¿Abro los puertos del panel?").Affirmative("Sí").Negative("No").Value(&a.OpenFirewall),
@@ -304,7 +303,7 @@ func Summary(a Answers) {
 		rows = append(rows, [2]string{"Firewall", "abrir puertos en ufw"})
 	}
 	if a.AutoUpdate {
-		rows = append(rows, [2]string{"Versiones", "se instalan solas, verificadas"})
+		rows = append(rows, [2]string{"Versiones", "se descargan y verifican solas"})
 	} else {
 		rows = append(rows, [2]string{"Versiones", "solo aviso"})
 	}

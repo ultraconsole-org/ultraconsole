@@ -1,7 +1,6 @@
 package updater
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,21 +66,6 @@ func VerifyStaged(staged string) (*Manifest, map[string]string, error) {
 		return nil, nil, fmt.Errorf("falta el binario para %s", runtime.GOARCH)
 	}
 	return m, bins, nil
-}
-
-// probe ejecuta un binario con «version --json»: que arranque en esta máquina y diga lo que se espera.
-func probe(bin string) (Info, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "version", "--json").Output()
-	if err != nil {
-		return Info{}, fmt.Errorf("el binario nuevo no arranca en esta máquina: %v", err)
-	}
-	var i Info
-	if err := json.Unmarshal(out, &i); err != nil {
-		return Info{}, errors.New("el binario nuevo no respondió su versión")
-	}
-	return i, nil
 }
 
 func systemctl(args ...string) error {
@@ -248,10 +232,70 @@ func BackupInfo(dataDir, id string) (Info, error) {
 	return i, nil
 }
 
-// ApplyStaged instala lo verificado en staged. Si el panel nuevo no arranca, vuelve solo al anterior.
-func ApplyStaged(dataDir, staged, by string) error {
-	st := &Status{ID: fmt.Sprint(now()), Kind: "update", From: Current, Steps: UpdateSteps(), By: by, Started: now()}
-	st.Set("download", "ok", "")
+// IncomingDir es donde verify-update deja lo verificado. Es de root: desde ahí se ejecuta el instalador nuevo.
+func IncomingDir() string { return incomingDir() }
+
+// PrepareInstall copia lo que el panel descargó en staged a la carpeta de root y lo verifica allí (firma del
+// manifiesto y SHA-256 de cada binario). Lo corre el binario instalado, a pedido del usuario: no ejecuta nada.
+func PrepareInstall(dataDir, staged string) (*Manifest, error) {
+	base := StagedDir(dataDir)
+	p := filepath.Clean(staged)
+	if real, err := filepath.EvalSymlinks(p); err != nil || real != p || filepath.Dir(p) != base {
+		return nil, fmt.Errorf("%s no es una carpeta de %s", staged, base)
+	}
+	os.MkdirAll(BackupsDir(dataDir), 0o700)
+	os.Chmod(BackupsDir(dataDir), 0o700)
+	os.RemoveAll(incomingDir())
+	if err := os.MkdirAll(incomingDir(), 0o700); err != nil {
+		return nil, err
+	}
+	if err := copyFlat(p, incomingDir()); err != nil {
+		return nil, err
+	}
+	m, _, err := VerifyStaged(incomingDir())
+	if err != nil {
+		os.RemoveAll(incomingDir())
+		return nil, err
+	}
+	if !Newer(m.Info(), Current) {
+		os.RemoveAll(incomingDir())
+		return nil, fmt.Errorf("%s no es más nueva que la instalada (%s)", m.Info(), Current)
+	}
+	return m, nil
+}
+
+// InstalledInfo lee la versión del panel instalado.
+func InstalledInfo() (Info, error) {
+	out, err := exec.Command(config.BinPath, "version", "--json").Output()
+	if err != nil {
+		return Info{}, err
+	}
+	var i Info
+	if err := json.Unmarshal(out, &i); err != nil || i.Version == "" {
+		// Versiones viejas responden solo el número.
+		return Info{Version: strings.TrimSpace(string(out))}, nil
+	}
+	return i, nil
+}
+
+// LocalManifest lee el manifiesto firmado que acompaña a este binario (para mostrar los cambios al actualizar).
+func LocalManifest(dir string) *Manifest {
+	raw, err1 := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	sig, err2 := os.ReadFile(filepath.Join(dir, "manifest.json.sig"))
+	if err1 != nil || err2 != nil {
+		return nil
+	}
+	m, err := Verify(raw, string(sig))
+	if err != nil {
+		return nil
+	}
+	return m
+}
+
+// Upgrade reemplaza el panel instalado (from) por este binario (Current). update hace el reemplazo y reescribe
+// los servicios. Antes respalda binario, configuración y base de datos; si el panel no arranca, vuelve solo.
+func Upgrade(dataDir string, from Info, m *Manifest, by string, update func() error, say func(string)) error {
+	st := &Status{ID: fmt.Sprint(now()), Kind: "update", From: from, To: Current, Steps: InstallSteps(), By: by, Started: now()}
 	fail := func(err error) error {
 		st.Done, st.Error, st.Finished = true, err.Error(), now()
 		for i := range st.Steps {
@@ -263,86 +307,69 @@ func ApplyStaged(dataDir, staged, by string) error {
 		appendHistory(dataDir, Entry{ID: st.ID, Kind: "update", From: st.From, To: st.To, Error: st.Error, By: by, At: now()})
 		return err
 	}
-	st.Set("verify", "running", "")
-	WriteStatus(dataDir, st)
-	// Se copia a una carpeta de root antes de verificar: lo que se verifica es lo que se instala.
-	os.MkdirAll(BackupsDir(dataDir), 0o700)
-	os.RemoveAll(incomingDir())
-	if err := os.MkdirAll(incomingDir(), 0o700); err != nil {
-		return fail(err)
-	}
-	defer os.RemoveAll(incomingDir())
-	if err := copyFlat(staged, incomingDir()); err != nil {
-		return fail(err)
-	}
-	m, bins, err := VerifyStaged(incomingDir())
-	if err != nil {
-		return fail(err)
-	}
-	st.To = m.Info()
-	if !Newer(st.To, Current) {
-		return fail(fmt.Errorf("%s no es más nueva que la instalada (%s)", st.To, Current))
-	}
-	// El panel los descarga como archivos normales (0644); ya verificados y en la carpeta de root, se pueden
-	// ejecutar. Solo root escribe allí, así que entre la verificación y la ejecución no cambian.
-	for _, p := range bins {
-		if err := os.Chmod(p, 0o700); err != nil {
-			return fail(err)
-		}
-	}
-	if got, err := probe(bins[ArchAsset()]); err != nil {
-		return fail(err)
-	} else if got.Version != m.Version || got.Build != m.Build {
-		return fail(fmt.Errorf("el binario dice ser %s, no %s", got, st.To))
-	}
-	st.Set("verify", "ok", "Firma Ed25519 válida · SHA-256 coincide")
-
+	say("Respaldando binario, configuración y base de datos")
 	st.Set("backup", "running", "Deteniendo el panel")
 	WriteStatus(dataDir, st)
 	if err := systemctl("stop", config.Unit); err != nil {
 		return fail(err)
 	}
-	id, err := snapshot(dataDir, Current)
+	id, err := snapshot(dataDir, from)
 	if err != nil {
 		systemctl("start", config.Unit)
 		return fail(err)
 	}
 	st.Set("backup", "ok", id)
-
+	say("Instalando " + Current.String())
 	st.Set("install", "running", "")
 	WriteStatus(dataDir, st)
-	rollback := func(cause error) error {
+	back := func(cause error) error {
 		restore(dataDir, id)
+		systemctl("daemon-reload")
 		systemctl("restart", config.Unit)
-		return fail(fmt.Errorf("%v. Se volvió a %s", cause, Current))
+		return fail(fmt.Errorf("%v. Se volvió a %s", cause, from))
 	}
-	if err := copyFile(bins[ArchAsset()], config.BinPath, 0o755); err != nil {
-		return rollback(err)
-	}
-	for key, p := range bins {
-		if key != ArchAsset() {
-			os.MkdirAll(config.ArchDir, 0o755)
-			copyFile(p, filepath.Join(config.ArchDir, "ultraconsole-"+key), 0o755)
-		}
+	if err := update(); err != nil {
+		return back(err)
 	}
 	st.Set("install", "ok", "")
-
+	say("Esperando a que el panel arranque")
 	st.Set("restart", "running", "")
 	WriteStatus(dataDir, st)
-	// El binario nuevo reescribe sus servicios (como «ultraconsole update») y reinicia el panel.
-	if out, err := exec.Command(config.BinPath, "update").CombinedOutput(); err != nil {
-		return rollback(fmt.Errorf("la actualización de servicios falló: %s", strings.TrimSpace(string(out))))
-	}
 	if err := waitActive(); err != nil {
-		return rollback(err)
+		return back(err)
 	}
 	st.Set("restart", "ok", "")
 	st.Done, st.OK, st.Finished = true, true, now()
 	WriteStatus(dataDir, st)
-	appendHistory(dataDir, Entry{ID: st.ID, Kind: "update", From: st.From, To: st.To, OK: true, By: by, At: now(), Backup: id, Manifest: m})
-	os.RemoveAll(staged)
+	appendHistory(dataDir, Entry{ID: st.ID, Kind: "update", From: from, To: Current, OK: true, By: by, At: now(), Backup: id, Manifest: m})
+	os.RemoveAll(StagedDir(dataDir))
 	pruneBackups(dataDir)
 	return nil
+}
+
+// Backups lista los respaldos a los que se puede volver, del más nuevo al más viejo.
+func Backups(dataDir string) []struct {
+	ID   string
+	Info Info
+} {
+	ents, _ := os.ReadDir(BackupsDir(dataDir))
+	var out []struct {
+		ID   string
+		Info Info
+	}
+	for i := len(ents) - 1; i >= 0; i-- {
+		e := ents[i]
+		if !e.IsDir() || !backupID.MatchString(e.Name()) {
+			continue
+		}
+		if info, err := BackupInfo(dataDir, e.Name()); err == nil {
+			out = append(out, struct {
+				ID   string
+				Info Info
+			}{e.Name(), info})
+		}
+	}
+	return out
 }
 
 // Rollback vuelve al estado de un respaldo. Antes respalda el estado actual, así que también se puede deshacer.
