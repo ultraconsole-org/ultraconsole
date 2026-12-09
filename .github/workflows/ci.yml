@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: design/components/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: Interfaz
+        working-directory: design/components
+        run: npm ci && npm run build
+      - name: Embeber la interfaz
+        run: cp -r design/components/dist/* app/internal/web/dist/
+      - name: gofmt
+        working-directory: app
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: go vet
+        working-directory: app
+        run: go vet ./...
+      - name: Compilar amd64 y arm64
+        working-directory: app
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/uc-amd64 ./cmd/ultraconsole
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/uc-arm64 ./cmd/ultraconsole
+      - name: govulncheck
+        working-directory: app
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...

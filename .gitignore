@@ -1,0 +1,19 @@
+# Editor
+.vscode/
+.idea/
+.DS_Store
+*.swp
+
+# Secretos
+*.pem
+*.key
+.env*
+signing-key*
+
+# Compilados
+app/dist/
+app/internal/web/dist/*
+!app/internal/web/dist/.gitkeep
+design/components/dist/
+node_modules/
+*.log

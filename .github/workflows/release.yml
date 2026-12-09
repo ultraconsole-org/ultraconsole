@@ -1,0 +1,225 @@
+name: Release
+
+# Cada cambio en master publica una versión. Los escaneos corren en paralelo y la versión solo se publica si
+# ninguno falla. El manifiesto se firma con Ed25519: el panel verifica firma y SHA-256 antes de instalar.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        name: Versión
+        run: |
+          v=$(tr -d '[:space:]' < VERSION)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: design/components/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: Interfaz
+        working-directory: design/components
+        run: npm ci && npm run build
+      - name: Binarios
+        working-directory: app
+        run: |
+          cp -r ../design/components/dist/* internal/web/dist/
+          go vet ./...
+          make go-release VERSION=${{ steps.v.outputs.version }} BUILD=${{ steps.v.outputs.build }} COMMIT=${{ github.sha }} DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      - name: Código fuente y SHA-256
+        run: |
+          mkdir -p out
+          mv app/dist/ultraconsole-linux-amd64 app/dist/ultraconsole-linux-arm64 out/
+          git archive --format=tar.gz --prefix=ultraconsole-${{ steps.v.outputs.version }}/ -o out/ultraconsole-${{ steps.v.outputs.version }}-source.tar.gz HEAD
+          cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: out/
+          retention-days: 30
+
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+      contents: read
+    outputs:
+      url: ${{ steps.att.outputs.attestation-url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: out
+      - id: att
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            out/ultraconsole-linux-amd64
+            out/ultraconsole-linux-arm64
+            out/*-source.tar.gz
+
+  sha256:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: out
+      - name: Verificar SHA256SUMS en un runner distinto
+        run: |
+          mkdir -p reports
+          cd out && sha256sum -c SHA256SUMS | tee ../reports/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report-sha256
+          path: reports/
+
+  virustotal:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: out
+      - name: Analizar en VirusTotal
+        env:
+          VT_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
+        run: python3 .github/scripts/virustotal.py out/ultraconsole-linux-amd64 out/ultraconsole-linux-arm64 > vt.json
+      - name: Informe
+        run: |
+          mkdir -p reports && mv vt.json reports/virustotal.json
+          cat reports/virustotal.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report-virustotal
+          path: reports/
+
+  govulncheck:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+      - name: govulncheck
+        working-directory: app
+        run: |
+          mkdir -p ../reports
+          # Sin la interfaz compilada basta un index vacío: govulncheck analiza el código Go.
+          echo '<!doctype html>' > internal/web/dist/index.html
+          set +e
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./... > ../reports/govulncheck.txt 2>&1
+          echo $? > ../reports/govulncheck.status
+          cat ../reports/govulncheck.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report-govulncheck
+          path: reports/
+
+  trivy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: out
+      - name: Instalar Trivy (repositorio oficial de Aqua Security)
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo gpg --dearmor -o /etc/apt/keyrings/trivy.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update -q && sudo apt-get install -y -q trivy
+          trivy --version
+      - name: Trivy (código, dependencias, secretos y configuración)
+        run: trivy fs --scanners vuln,secret,misconfig --skip-dirs out --format json --output trivy-fs.json .
+      - name: Trivy (binarios)
+        run: trivy rootfs --scanners vuln,secret --format json --output trivy-bin.json out
+      - name: Informe
+        run: |
+          mkdir -p reports && mv trivy-fs.json trivy-bin.json reports/
+          trivy --version | head -1 > reports/trivy.version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: report-trivy
+          path: reports/
+
+  release:
+    needs: [build, attest, sha256, virustotal, govulncheck, trivy]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: out
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          path: reports
+          merge-multiple: true
+      - name: Manifiesto y notas
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ATTESTATION_URL: ${{ needs.attest.outputs.url }}
+          SHA: ${{ github.sha }}
+        run: python3 .github/scripts/manifest.py out reports
+      - name: Firmar el manifiesto
+        env:
+          UC_SIGNING_KEY: ${{ secrets.UC_SIGNING_KEY }}
+        run: |
+          chmod +x out/ultraconsole-linux-amd64
+          out/ultraconsole-linux-amd64 sign-manifest out/manifest.json
+          mkdir -p out/reports && cp reports/* out/reports/ 2>/dev/null || true
+          cd out/reports && for f in *; do mv "$f" "../report-$f"; done
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ needs.build.outputs.tag }}" \
+            --target "${{ github.sha }}" \
+            --title "UltraConsole ${{ needs.build.outputs.version }} (compilación ${{ needs.build.outputs.build }})" \
+            --notes-file out/NOTES.md --latest \
+            out/ultraconsole-linux-amd64 out/ultraconsole-linux-arm64 out/*-source.tar.gz \
+            out/SHA256SUMS out/manifest.json out/manifest.json.sig out/report-*
