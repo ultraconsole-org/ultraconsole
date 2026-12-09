@@ -4,10 +4,11 @@
 // dentro del binario, así que el panel no confía en que algo venga de GitHub: solo instala un binario si la
 // firma del manifiesto es válida y el SHA-256 del archivo coincide con el que el manifiesto declara.
 //
-// El panel corre sin privilegios: descarga y verifica, y le pide al ayudante root que instale. El ayudante
-// vuelve a verificar todo por su cuenta y lanza la instalación en una unidad aparte de systemd, que respalda
-// binario, configuración y base de datos, reemplaza el binario, reinicia el panel y, si no arranca, vuelve
-// solo a la versión anterior.
+// El panel corre sin privilegios y nunca instala: descarga y verifica la versión nueva en <data_dir>/updates y
+// muestra el comando para instalarla. Ese comando lo ejecuta una persona con sudo: el binario instalado vuelve a
+// verificar todo en una carpeta de root (verify-update) y después el binario nuevo se instala como una
+// actualización (install), que respalda binario, configuración y base de datos, reemplaza el binario, reinicia
+// el panel y, si no arranca, vuelve solo a la versión anterior.
 package updater
 
 import (
@@ -206,10 +207,10 @@ func FileSHA256(p string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-/* ---------- Archivos compartidos entre el panel y el ayudante ---------- */
+/* ---------- Archivos compartidos entre el panel y el instalador ---------- */
 
-// Dir: <data_dir>/updates. Lo que escribe el ayudante (estado e historial) es legible por el panel; los
-// respaldos quedan solo para root.
+// Dir: <data_dir>/updates. El panel descarga en staged; el instalador (root) escribe estado e historial, que el
+// panel lee. Los respaldos quedan solo para root.
 func Dir(dataDir string) string       { return filepath.Join(dataDir, "updates") }
 func StagedDir(dataDir string) string { return filepath.Join(Dir(dataDir), "staged") }
 
@@ -269,10 +270,16 @@ func (s *Status) Progress(key string, frac float64, detail string) {
 	}
 }
 
-func UpdateSteps() []Step {
+// DownloadSteps: lo que hace el panel. InstallSteps: lo que hace el instalador cuando el usuario lo ejecuta.
+func DownloadSteps() []Step {
 	return []Step{
 		{Key: "download", Label: "Descarga", State: "pending"},
 		{Key: "verify", Label: "Firma y SHA-256", State: "pending"},
+	}
+}
+
+func InstallSteps() []Step {
+	return []Step{
 		{Key: "backup", Label: "Respaldo de binario, configuración y base de datos", State: "pending"},
 		{Key: "install", Label: "Instalación del binario", State: "pending"},
 		{Key: "restart", Label: "Reinicio del panel", State: "pending"},

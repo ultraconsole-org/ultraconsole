@@ -1,13 +1,10 @@
-import { AlertDialog, Button, Input, Label, Spinner, TextField, toast } from "@heroui/react";
-import { IconAlertTriangle, IconArrowBackUp, IconCheck, IconCopy, IconExternalLink, IconX } from "@tabler/icons-react";
+import { Button, Spinner, toast } from "@heroui/react";
+import { IconAlertTriangle, IconCheck, IconCopy, IconExternalLink, IconX } from "@tabler/icons-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EASE } from "../../ui";
 import { api, messageOf } from "../api";
-import { hasTwofa, useMe } from "../auth";
 import { Toggle } from "../common";
-import { navigate } from "../router";
-import { CodeField } from "./Cuenta";
 
 type Info = { version: string; build: number; commit?: string; date?: string };
 type Asset = { name: string; url: string; size: number; sha256: string };
@@ -25,8 +22,9 @@ type Manifest = Info & {
   checks?: Check[];
 };
 type Step = { key: string; label: string; state: "pending" | "running" | "ok" | "failed" | "skipped"; detail?: string; frac?: number };
-type Status = { id: string; kind: "update" | "rollback"; from: Info; to: Info; steps: Step[]; done: boolean; ok: boolean; error?: string; started: number; finished?: number };
-type Entry = { id: string; kind: "update" | "rollback"; from: Info; to: Info; ok: boolean; error?: string; by?: string; at: number; backup?: string; canRollback: boolean; manifest?: Manifest };
+type Status = { id: string; kind: "download" | "update" | "rollback"; from: Info; to: Info; steps: Step[]; done: boolean; ok: boolean; error?: string; started: number; finished?: number };
+type Entry = { id: string; kind: "update" | "rollback"; from: Info; to: Info; ok: boolean; error?: string; by?: string; at: number };
+type Staged = { info: Info; dir: string; asset: string; sha256: string; command: string; at: number };
 type View = {
   current: Info;
   dev: boolean;
@@ -35,7 +33,8 @@ type View = {
   progress?: Status;
   running: boolean;
   history: Entry[];
-  helper: boolean;
+  staged?: Staged | null;
+  rollback: { available: boolean; command: string };
   repo: string;
 };
 
@@ -191,14 +190,26 @@ function StepIcon({ s }: { s: Step["state"] }) {
   return <span className="size-1.5 rounded-full bg-[#3a3a3a]" />;
 }
 
-function Progress({ p, current }: { p: Status; current: Info }) {
-  const title = p.kind === "rollback" ? `Volviendo a ${fmtInfo(p.to)}` : `Instalando ${fmtInfo(p.to)}`;
-  const done = p.done && p.ok;
+function Progress({ p }: { p: Status }) {
+  const title = p.done
+    ? p.ok
+      ? p.kind === "download"
+        ? `${fmtInfo(p.to)} descargada y verificada`
+        : p.kind === "rollback"
+          ? `Se volvió a ${fmtInfo(p.to)}`
+          : `${fmtInfo(p.to)} instalada`
+      : p.kind === "download"
+        ? "La descarga no se completó"
+        : "La actualización no se completó"
+    : p.kind === "download"
+      ? `Descargando ${fmtInfo(p.to)}`
+      : p.kind === "rollback"
+        ? `Volviendo a ${fmtInfo(p.to)}`
+        : `Instalando ${fmtInfo(p.to)}`;
   return (
     <div className="border-b border-line px-5 py-4 last:border-b-0">
-      <p className="text-[13.5px]">{p.done ? (p.ok ? (p.kind === "rollback" ? `Se volvió a ${fmtInfo(p.to)}` : `${fmtInfo(p.to)} instalada`) : "La actualización no se completó") : title}</p>
+      <p className="text-[13.5px]">{title}</p>
       {p.done && p.error && <p className="mt-0.5 text-xs text-danger">{p.error}</p>}
-      {done && p.to.version === current.version && p.to.build === current.build && <p className="mt-0.5 text-xs text-subtle">El panel ya corre con esta versión.</p>}
       <ul className="mt-3 flex flex-col gap-2">
         {p.steps.map((s) => (
           <li key={s.key} className="flex items-center gap-3 text-[13px]">
@@ -219,102 +230,75 @@ function Progress({ p, current }: { p: Status; current: Info }) {
   );
 }
 
-function RollbackDialog({ entry, onClose, onStarted }: { entry: Entry | null; onClose: () => void; onStarted: () => void }) {
-  const [pw, setPw] = useState("");
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
-  const close = () => {
-    if (busy) return;
-    setPw("");
-    setCode("");
-    setErr("");
-    onClose();
-  };
-  const go = async () => {
-    if (!entry) return;
-    setBusy(true);
-    setErr("");
-    try {
-      await api.post("/api/panel/updates/rollback", { id: entry.backup, password: pw, code });
-      setBusy(false);
-      setPw("");
-      setCode("");
-      onClose();
-      onStarted();
-    } catch (e) {
-      setErr(messageOf(e));
-      setBusy(false);
-    }
-  };
+function Command({ text, label }: { text: string; label: string }) {
   return (
-    <AlertDialog.Backdrop isOpen={!!entry} onOpenChange={(v) => !v && close()}>
-      <AlertDialog.Container>
-        <AlertDialog.Dialog className="sm:max-w-[500px]">
-          <AlertDialog.Header>
-            <AlertDialog.Icon status="warning" />
-            <AlertDialog.Heading>Volver a {entry && fmtInfo(entry.from)}</AlertDialog.Heading>
-          </AlertDialog.Header>
-          <AlertDialog.Body className="flex flex-col gap-4">
-            <div className="text-[13px] text-muted">
-              <p>No es lo recomendado y corre por tu cuenta. Las versiones anteriores pueden tener fallos de seguridad ya corregidos.</p>
-              <p className="mt-2">
-                Se restauran el binario, la configuración y la base de datos tal como estaban el {entry && fmtDate(entry.at)}. Lo que cambió en el panel desde entonces (cuentas, roles, ajustes) se pierde. Los servidores
-                de Minecraft y sus archivos no se tocan.
-              </p>
-              <p className="mt-2">Antes se respalda el estado actual, así que también se puede deshacer. Con las actualizaciones automáticas activas, la versión nueva se volverá a instalar.</p>
-            </div>
-            <TextField value={pw} onChange={(v) => (setPw(v), setErr(""))} type="password" isDisabled={busy}>
-              <Label>Tu contraseña</Label>
-              <Input autoComplete="current-password" />
-            </TextField>
-            <div className="flex flex-col gap-1.5">
-              <p className="text-[13px] text-muted">Código de tu app de autenticación</p>
-              <CodeField value={code} onChange={(v) => (setCode(v), setErr(""))} invalid={!!err} disabled={busy} />
-            </div>
-            {err && <p className="text-[13px] text-danger">{err}</p>}
-          </AlertDialog.Body>
-          <AlertDialog.Footer>
-            <Button variant="secondary" isDisabled={busy} onPress={close}>
-              Cancelar
-            </Button>
-            <Button variant="danger" isPending={busy} isDisabled={!pw || code.length !== 6} onPress={() => void go()}>
-              {({ isPending }) => (
-                <>
-                  {isPending && <Spinner color="current" size="sm" />}
-                  {isPending ? "Volviendo…" : "Volver a esta versión"}
-                </>
-              )}
-            </Button>
-          </AlertDialog.Footer>
-        </AlertDialog.Dialog>
-      </AlertDialog.Container>
-    </AlertDialog.Backdrop>
+    <div className="group relative rounded-lg border border-line bg-[#0f0f0f]">
+      <pre className="overflow-x-auto px-3.5 py-3 pr-11 font-mono text-[12px] leading-relaxed break-all whitespace-pre-wrap text-foreground">{text}</pre>
+      <button
+        aria-label={`Copiar ${label}`}
+        onClick={() => (navigator.clipboard?.writeText(text), toast.success("Comando copiado"))}
+        className="absolute top-2 right-2 rounded-md p-1.5 text-subtle transition-colors hover:bg-[#1c1c1c] hover:text-foreground"
+      >
+        <IconCopy className="size-4" />
+      </button>
+    </div>
+  );
+}
+
+/** La versión descargada y el comando para instalarla. */
+function Install({ s, down }: { s: Staged; down: boolean }) {
+  return (
+    <div className="border-b border-line px-5 py-4 last:border-b-0">
+      <p className="text-[13.5px]">{fmtInfo(s.info)} lista para instalar</p>
+      <p className="mt-0.5 text-xs text-subtle">Descargada y verificada el {fmtDate(s.at)}. Ejecuta esto en la máquina del panel, con un usuario que tenga sudo:</p>
+      <div className="mt-3">
+        <Command text={s.command} label="comando de instalación" />
+      </div>
+      <ol className="mt-3 list-decimal space-y-1 pl-5 text-xs text-muted">
+        <li>
+          El UltraConsole instalado copia la versión de <span className="font-mono">{s.dir}</span> a una carpeta de root y vuelve a verificar la firma y el SHA-256.
+        </li>
+        <li>El binario nuevo se ejecuta como instalador: detecta la versión instalada, te muestra los cambios y pregunta si quieres actualizar.</li>
+        <li>Respalda binario, configuración y base de datos, reemplaza el binario y reinicia el panel. Si no arranca, vuelve solo a la versión anterior.</li>
+      </ol>
+      <p className="mt-3 flex items-center gap-2 text-xs text-subtle">
+        <span className="shrink-0">SHA-256 de {s.asset}:</span>
+        <code className="min-w-0 truncate font-mono text-[11px]" title={s.sha256}>
+          {s.sha256}
+        </code>
+      </p>
+      <p className="mt-3 flex items-center gap-2 text-xs text-muted">
+        <Spinner size="sm" />
+        {down ? "El panel se está reiniciando…" : "Cuando lo ejecutes, esta página se actualiza sola."}
+      </p>
+    </div>
   );
 }
 
 /** Ajustes del panel → Actualizaciones. */
 export function Updates() {
-  const me = useMe();
-  const twofa = hasTwofa(me);
   const [v, setV] = useState<View | null>(null);
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
   const [notes, setNotes] = useState(false);
-  const [back, setBack] = useState<Entry | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const [watch, setWatch] = useState(false);
-  const fails = useRef(0);
+  const [down, setDown] = useState(false);
+  const first = useRef<Info | null>(null);
 
   const load = useCallback(async () => {
     try {
       const r = await api.get<View>("/api/panel/updates");
-      fails.current = 0;
+      setDown(false);
       setV(r);
+      // Se instaló mientras esperábamos: el panel volvió con otra versión.
+      if (first.current && (first.current.version !== r.current.version || first.current.build !== r.current.build)) {
+        toast.success(`UltraConsole ${fmtInfo(r.current)} instalada`);
+      }
+      first.current = r.current;
       return r;
     } catch {
       // Durante el reinicio el panel no responde unos segundos.
-      fails.current++;
+      setDown(true);
       return null;
     }
   }, []);
@@ -323,21 +307,14 @@ export function Updates() {
     void load();
   }, [load]);
 
-  // Mientras se instala, se sigue el progreso (también a través del reinicio del panel).
-  const live = watch || !!v?.running || (!!v?.progress && !v.progress.done);
+  // Se sigue el progreso de la descarga y, con una versión lista, se espera a que se instale.
+  const downloading = !!v?.running || (!!v?.progress && v.progress.kind === "download" && !v.progress.done);
+  const waiting = !!v?.staged;
   useEffect(() => {
-    if (!live) return;
-    const t = setInterval(async () => {
-      const r = await load();
-      if (r && r.progress?.done && !r.running) {
-        setWatch(false);
-        if (r.progress.ok) toast.success(r.progress.kind === "rollback" ? `Se volvió a ${fmtInfo(r.progress.to)}` : `UltraConsole ${fmtInfo(r.progress.to)} instalada`);
-        else toast.danger("La actualización no se completó", { description: r.progress.error, timeout: 0 });
-      }
-      if (fails.current > 90) setWatch(false);
-    }, 1500);
+    if (!downloading && !waiting && !down) return;
+    const t = setInterval(() => void load(), downloading ? 1200 : 3000);
     return () => clearInterval(t);
-  }, [live, load]);
+  }, [downloading, waiting, down, load]);
 
   if (!v) {
     return (
@@ -358,14 +335,13 @@ export function Updates() {
     setChecking(false);
   };
 
-  const install = async () => {
+  const download = async () => {
     setStarting(true);
     try {
-      await api.post("/api/panel/updates/install");
-      setWatch(true);
+      await api.post("/api/panel/updates/download");
       await load();
     } catch (e) {
-      toast.danger("No se pudo iniciar la actualización", { description: messageOf(e) });
+      toast.danger("No se pudo descargar", { description: messageOf(e) });
     }
     setStarting(false);
   };
@@ -374,7 +350,7 @@ export function Updates() {
     setV({ ...v, auto: on });
     try {
       await api.post("/api/panel/updates/auto", { on });
-      toast.success(on ? "Actualizaciones automáticas activadas" : "Solo se avisará de las versiones nuevas");
+      toast.success(on ? "Las versiones nuevas se descargarán solas" : "Solo se avisará de las versiones nuevas");
     } catch (e) {
       setV({ ...v, auto: !on });
       toast.danger("No se pudo guardar", { description: messageOf(e) });
@@ -383,8 +359,10 @@ export function Updates() {
 
   const last = v.last;
   const m = last?.manifest;
-  const busy = live || starting;
-  const recent = v.progress && (!v.progress.done || Date.now() - (v.progress.finished ?? 0) < 10 * 60_000);
+  const busy = downloading || starting;
+  const staged = v.staged;
+  const p = v.progress;
+  const recent = p && (!p.done || Date.now() - (p.finished ?? 0) < 10 * 60_000) && !(p.kind === "download" && p.ok && staged);
   const history = showHistory ? v.history : v.history.slice(0, 5);
 
   let status: React.ReactNode;
@@ -408,14 +386,16 @@ export function Updates() {
           <Button size="sm" variant="secondary" onPress={() => setNotes((x) => !x)}>
             {notes ? "Ocultar notas" : "Ver notas"}
           </Button>
-          <Button size="sm" isPending={starting} isDisabled={busy || !v.helper} onPress={() => void install()}>
-            {({ isPending }) => (
-              <>
-                {isPending && <Spinner color="current" size="sm" />}
-                Instalar
-              </>
-            )}
-          </Button>
+          {!staged && (
+            <Button size="sm" isPending={busy} onPress={() => void download()}>
+              {({ isPending }) => (
+                <>
+                  {isPending && <Spinner color="current" size="sm" />}
+                  Descargar
+                </>
+              )}
+            </Button>
+          )}
         </div>
       </Row>
     );
@@ -442,7 +422,7 @@ export function Updates() {
         title={`Versión ${fmtInfo(v.current)}`}
         desc={
           v.dev
-            ? "Compilación de desarrollo: no se actualiza sola. Instalar una versión publicada la reemplaza."
+            ? "Compilación de desarrollo. Instalar una versión publicada la reemplaza."
             : [v.current.commit && `commit ${v.current.commit.slice(0, 10)}`, v.current.date && `compilada el ${fmtDate(Date.parse(v.current.date))}`].filter(Boolean).join(" · ") || undefined
         }
       >
@@ -463,43 +443,44 @@ export function Updates() {
           </motion.div>
         )}
       </AnimatePresence>
-      {!v.helper && (
-        <Row
-          title={<span className="text-warning">Falta el ayudante root</span>}
-          desc={
-            <>
-              Instalar versiones desde aquí lo necesita. En la máquina del panel: <code className="font-mono">sudo ultraconsole update</code>
-            </>
-          }
-        />
-      )}
-      {recent && v.progress && <Progress p={v.progress} current={v.current} />}
-      <Row title="Instalar versiones nuevas automáticamente" desc="Se verifican la firma y el SHA-256 y se respalda el panel antes de instalar. Si no arranca, vuelve solo a la versión anterior. Las que traen cambios incompatibles siempre esperan a que las instales tú.">
-        <Toggle on={v.auto} onChange={(on) => void setAuto(on)} label="Actualizaciones automáticas" disabled={busy} />
+      {recent && p && <Progress p={p} />}
+      {staged && <Install s={staged} down={down} />}
+      <Row
+        title="Descargar las versiones nuevas automáticamente"
+        desc="El panel revisa cada 6 horas. Si hay una versión nueva, la descarga y verifica su firma y SHA-256, y te avisa con el comando listo para instalarla. Nunca se instala sola."
+      >
+        <Toggle on={v.auto} onChange={(on) => void setAuto(on)} label="Descarga automática" disabled={busy} />
       </Row>
+      {v.rollback.available && (
+        <div className="border-b border-line px-5 py-4 last:border-b-0">
+          <p className="text-[13.5px]">Volver a una versión anterior</p>
+          <p className="mt-0.5 text-xs text-subtle">
+            No es lo recomendado y corre por tu cuenta: las versiones anteriores pueden tener fallos de seguridad ya corregidos. Restaura binario, configuración y base de datos del último respaldo; lo que
+            cambió en el panel desde entonces se pierde. Antes respalda el estado actual.
+          </p>
+          <div className="mt-3">
+            <Command text={v.rollback.command} label="comando para volver atrás" />
+          </div>
+          <p className="mt-2 text-xs text-subtle">
+            Con <span className="font-mono">--list</span> muestra los respaldos; con <span className="font-mono">--to</span> eliges uno.
+          </p>
+        </div>
+      )}
       {v.history.length > 0 && (
         <div className="px-5 py-4">
           <p className="mb-2 text-xs text-subtle">Historial</p>
           <ul className="flex flex-col">
             {history.map((e) => (
-              <li key={e.id} className="flex items-center justify-between gap-6 border-b border-line py-2.5 text-[13px] last:border-b-0">
-                <div className="min-w-0">
-                  <p className={e.ok ? "" : "text-danger"}>
-                    {e.kind === "rollback" ? "Vuelta atrás" : "Actualización"}: {fmtInfo(e.from)} → {fmtInfo(e.to)}
-                    {!e.ok && " · falló"}
-                  </p>
-                  <p className="mt-0.5 truncate text-xs text-subtle">
-                    {fmtDate(e.at)}
-                    {e.by && ` · ${e.by}`}
-                    {e.error && ` · ${e.error}`}
-                  </p>
-                </div>
-                {e.canRollback && (
-                  <Button size="sm" variant="ghost" isDisabled={busy || !v.helper} onPress={() => (twofa ? setBack(e) : navigate("/cuenta/seguridad"))}>
-                    <IconArrowBackUp className="size-3.5" />
-                    {twofa ? `Volver a ${e.from.version}${e.from.build ? `+${e.from.build}` : ""}` : "Activa 2FA para volver"}
-                  </Button>
-                )}
+              <li key={e.id} className="border-b border-line py-2.5 text-[13px] last:border-b-0">
+                <p className={e.ok ? "" : "text-danger"}>
+                  {e.kind === "rollback" ? "Vuelta atrás" : "Actualización"}: {fmtInfo(e.from)} → {fmtInfo(e.to)}
+                  {!e.ok && " · falló"}
+                </p>
+                <p className="mt-0.5 truncate text-xs text-subtle">
+                  {fmtDate(e.at)}
+                  {e.by && ` · ${e.by}`}
+                  {e.error && ` · ${e.error}`}
+                </p>
               </li>
             ))}
           </ul>
@@ -510,7 +491,6 @@ export function Updates() {
           )}
         </div>
       )}
-      <RollbackDialog entry={back} onClose={() => setBack(null)} onStarted={() => (setWatch(true), void load())} />
     </>
   );
 }

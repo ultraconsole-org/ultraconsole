@@ -54,6 +54,10 @@ Uso:
                                   cambia la contraseña de una cuenta y cierra sus sesiones
   ultraconsole uninstall [--purge] quita el panel; --purge borra también su configuración y base de datos.
                                   La carpeta de los servidores nunca se borra.
+  ultraconsole verify-update CARPETA
+                                  verifica una versión descargada por el panel (el panel muestra el comando)
+  ultraconsole rollback [--list] [--to RESPALDO]
+                                  vuelve a la versión anterior: binario, configuración y base de datos
   ultraconsole update [--no-helper]
                                   instala este binario y reescribe los servicios; los servidores siguen encendidos
   ultraconsole serve              arranca el panel (lo usa systemd)
@@ -102,9 +106,10 @@ func main() {
 		} else {
 			fmt.Println(updater.Current)
 		}
-	case "upgrade-apply", "upgrade-rollback":
-		// Los lanza el ayudante root en una unidad propia de systemd.
-		err = cmdUpgrade(os.Args[1], os.Args[2:])
+	case "verify-update":
+		err = cmdVerifyUpdate(os.Args[2:])
+	case "rollback":
+		err = cmdRollback(os.Args[2:])
 	case "sign-manifest":
 		// Lo usa GitHub Actions al publicar: firma manifest.json con la clave de UC_SIGNING_KEY.
 		err = cmdSignManifest(os.Args[2:])
@@ -132,7 +137,7 @@ func cmdInstall(args []string) error {
 	fs.StringVar(&a.ServersDir, "servers-dir", config.Default().ServersDir, "carpeta de los servidores")
 	fs.BoolVar(&a.OpenFirewall, "open-firewall", false, "abrir los puertos en ufw si está activo")
 	fs.BoolVar(&a.NoHelper, "no-helper", false, "no instalar el ayudante root (conectar servidores de otras carpetas y BuildTools sin git quedan desactivados)")
-	noAuto := fs.Bool("no-auto-update", false, "no instalar solas las versiones nuevas (solo avisar)")
+	noAuto := fs.Bool("no-auto-update", false, "no descargar solas las versiones nuevas (solo avisar)")
 	yes := fs.Bool("yes", false, "no pedir confirmación")
 	agent := fs.Bool("agent", false, "instalar el agente en vez del panel")
 	var ag install.AgentAnswers
@@ -144,11 +149,9 @@ func cmdInstall(args []string) error {
 	if err := install.Preflight(); err != nil {
 		return err
 	}
-	if install.Installed() {
-		return errors.New("UltraConsole ya está instalado en esta máquina (" + config.File + "). Usa 'ultraconsole status'")
-	}
-	if install.AgentInstalled() {
-		return errors.New("esta máquina ya tiene el agente de UltraConsole (" + config.AgentFile + "). Usa 'ultraconsole status'")
+	if install.Installed() || install.AgentInstalled() {
+		// Ya hay una instalación: esto es una actualización.
+		return cmdUpgradeInstall(*yes)
 	}
 	install.Banner()
 
@@ -257,11 +260,6 @@ func cmdServe(args []string) error {
 				return v == "on"
 			}
 			return !cfg.NoAutoUpdate
-		},
-		Install: func(ctx context.Context, op, arg, by string) error {
-			ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			defer cancel()
-			return srv.Helper.Call(ctx, helper.Request{Op: map[string]string{"update": "upgrade", "rollback": "rollback"}[op], Path: arg, By: by}, nil)
 		},
 		// Los avisos son por servidor: el de una versión nueva se anota en cada uno, con la misma clave.
 		Notify: func(ctx context.Context, title, body, key string) {
@@ -491,22 +489,129 @@ func cmdUninstall(args []string) error {
 	return nil
 }
 
-func cmdUpgrade(op string, args []string) error {
-	fs := flag.NewFlagSet(op, flag.ExitOnError)
-	arg := fs.String("arg", "", "carpeta preparada o respaldo")
-	by := fs.String("by", "", "quién lo pidió")
-	fs.Parse(args)
+// cmdVerifyUpdate copia a una carpeta de root la versión que el panel descargó y la verifica allí. Lo ejecuta el
+// binario instalado, que es de confianza: no ejecuta lo descargado.
+func cmdVerifyUpdate(args []string) error {
+	if len(args) != 1 {
+		return errors.New("uso: sudo ultraconsole verify-update CARPETA (el panel muestra el comando completo)")
+	}
 	if os.Geteuid() != 0 {
-		return errors.New("lo lanza el ayudante root")
+		return errors.New("ejecútalo como root: sudo ultraconsole verify-update " + args[0])
+	}
+	cfg, err := config.Load(config.File)
+	if err != nil {
+		return errors.New("las actualizaciones se instalan en la máquina del panel")
+	}
+	dir, _ := filepath.Abs(args[0])
+	m, err := updater.PrepareInstall(cfg.DataDir, dir)
+	if err != nil {
+		return err
+	}
+	a := m.Assets[updater.ArchAsset()]
+	fmt.Printf("  ✓ Firma Ed25519 del manifiesto válida\n  ✓ SHA-256 de %s: %s\n  ✓ UltraConsole %s listo en %s\n", a.Name, a.SHA256, m.Info(), updater.IncomingDir())
+	return nil
+}
+
+// cmdUpgradeInstall: «install» en una máquina que ya tiene UltraConsole. Compara versiones y, si esta es más
+// nueva, actualiza.
+func cmdUpgradeInstall(yes bool) error {
+	from, err := updater.InstalledInfo()
+	if err != nil {
+		return fmt.Errorf("no se pudo leer la versión instalada: %w", err)
+	}
+	to := updater.Current
+	switch {
+	case from == to:
+		fmt.Printf("  UltraConsole %s ya está instalado. No hay nada que actualizar.\n", to)
+		return nil
+	case updater.Newer(from, to):
+		return fmt.Errorf("la versión instalada (%s) es más nueva que esta (%s). Para volver a una anterior: sudo ultraconsole rollback", from, to)
+	}
+	self, _ := os.Executable()
+	m := updater.LocalManifest(filepath.Dir(self))
+	if !yes {
+		ok, err := install.AskUpgrade(from, to, m, install.AgentInstalled() && !install.Installed())
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Println("  No se cambió nada.")
+			return nil
+		}
+	}
+	if !install.Installed() {
+		// Agente: sin respaldo de base de datos (no tiene); reemplaza y reinicia.
+		if err := install.UpdateAgent(install.HelperInstalled()); err != nil {
+			return err
+		}
+		fmt.Printf("  Agente actualizado a %s.\n", to)
+		return nil
 	}
 	cfg, err := config.Load(config.File)
 	if err != nil {
 		return err
 	}
-	if op == "upgrade-rollback" {
-		return updater.Rollback(cfg.DataDir, *arg, *by)
+	err = updater.Upgrade(cfg.DataDir, from, m, os.Getenv("SUDO_USER"), func() error { return install.Update(install.HelperInstalled()) },
+		func(s string) { fmt.Println("  · " + s) })
+	if strings.HasPrefix(filepath.Dir(self), updater.IncomingDir()) {
+		os.RemoveAll(updater.IncomingDir())
 	}
-	return updater.ApplyStaged(cfg.DataDir, *arg, *by)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("\n  UltraConsole actualizado a %s. Los servidores no se reiniciaron.\n", to)
+	return nil
+}
+
+// cmdRollback vuelve a la versión de un respaldo (binario, configuración y base de datos).
+func cmdRollback(args []string) error {
+	fs := flag.NewFlagSet("rollback", flag.ExitOnError)
+	to := fs.String("to", "", "respaldo al que volver (por defecto, la versión anterior)")
+	list := fs.Bool("list", false, "listar los respaldos")
+	yes := fs.Bool("yes", false, "no pedir confirmación")
+	fs.Parse(args)
+	if os.Geteuid() != 0 {
+		return errors.New("ejecútalo como root: sudo ultraconsole rollback")
+	}
+	cfg, err := config.Load(config.File)
+	if err != nil {
+		return errors.New("volver a una versión anterior es para la máquina del panel")
+	}
+	backups := updater.Backups(cfg.DataDir)
+	if len(backups) == 0 {
+		return errors.New("no hay respaldos de versiones anteriores")
+	}
+	if *list {
+		for _, b := range backups {
+			fmt.Printf("  %s  %s\n", b.ID, b.Info)
+		}
+		return nil
+	}
+	id, target := *to, updater.Info{}
+	for _, b := range backups {
+		if (id == "" && b.Info != updater.Current) || b.ID == id {
+			id, target = b.ID, b.Info
+			break
+		}
+	}
+	if target.Version == "" {
+		return errors.New("no hay un respaldo con ese nombre (ver: sudo ultraconsole rollback --list)")
+	}
+	if !*yes {
+		ok, err := install.AskRollback(updater.Current, target)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			fmt.Println("  No se cambió nada.")
+			return nil
+		}
+	}
+	if err := updater.Rollback(cfg.DataDir, id, os.Getenv("SUDO_USER")); err != nil {
+		return err
+	}
+	fmt.Printf("  Se volvió a %s.\n", target)
+	return nil
 }
 
 func cmdSignManifest(args []string) error {

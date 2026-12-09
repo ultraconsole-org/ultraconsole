@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Lado del panel (sin privilegios): buscar, descargar y verificar. La instalación la hace el ayudante root.
+// Lado del panel (sin privilegios): buscar, descargar y verificar. Instalar es un comando que ejecuta una persona.
 
 const (
 	checkEvery  = 6 * time.Hour
@@ -30,20 +30,55 @@ type CheckResult struct {
 	Error     string    `json:"error,omitempty"`
 }
 
+// Staged es una versión descargada y verificada, lista para instalar con Command.
+type Staged struct {
+	Info    Info   `json:"info"`
+	Dir     string `json:"dir"`
+	Asset   string `json:"asset"`
+	SHA256  string `json:"sha256"`
+	Command string `json:"command"`
+	At      int64  `json:"at"`
+}
+
 type Service struct {
 	DataDir string
 	Log     *slog.Logger
 	// Auto dice si las actualizaciones automáticas están activas.
-	Auto func(ctx context.Context) bool
-	// Install le pide al ayudante root que instale lo preparado en dir (o que vuelva a un respaldo).
-	Install  func(ctx context.Context, op, arg, by string) error
+	Auto     func(ctx context.Context) bool
 	Notify   func(ctx context.Context, title, body, key string)
 	UA       string
 	client   *http.Client
 	mu       sync.Mutex
 	last     *CheckResult
 	running  bool
-	progress *Status // descarga y verificación, antes de pasarle la posta al ayudante
+	progress *Status // descarga y verificación
+}
+
+func stagedPath(dataDir string) string { return filepath.Join(Dir(dataDir), "staged.json") }
+
+// Command es lo que se ejecuta en la máquina del panel para instalar lo descargado en dir: el binario instalado
+// lo copia a una carpeta de root y lo verifica; después el binario nuevo se instala como actualización.
+func Command(dir, asset string) string {
+	return fmt.Sprintf("sudo ultraconsole verify-update %s && sudo sh -c 'cd %s && chmod 700 %s && ./%s install'", dir, incomingDir(), asset, asset)
+}
+
+// Staged devuelve la versión descargada, si sigue ahí y es más nueva que la instalada.
+func (s *Service) Staged() *Staged {
+	b, err := os.ReadFile(stagedPath(s.DataDir))
+	if err != nil {
+		return nil
+	}
+	var st Staged
+	if json.Unmarshal(b, &st) != nil {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(st.Dir, st.Asset)); err != nil || !Newer(st.Info, Current) {
+		// Ya se instaló (o se borró): fuera.
+		os.Remove(stagedPath(s.DataDir))
+		os.RemoveAll(StagedDir(s.DataDir))
+		return nil
+	}
+	return &st
 }
 
 func (s *Service) http() *http.Client {
@@ -155,13 +190,12 @@ func (s *Service) setProgress(p *Status) {
 	WriteStatus(s.DataDir, p)
 }
 
-// Start descarga la última versión, la verifica y se la pasa al ayudante. Vuelve enseguida; el progreso se
-// lee con Progress.
+// Start descarga la última versión y la verifica. Vuelve enseguida; el progreso se lee con Progress.
 func (s *Service) Start(ctx context.Context, by string) error {
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
-		return errors.New("ya hay una actualización en curso")
+		return errors.New("ya hay una descarga en curso")
 	}
 	s.running = true
 	s.mu.Unlock()
@@ -171,16 +205,16 @@ func (s *Service) Start(ctx context.Context, by string) error {
 			s.running = false
 			s.mu.Unlock()
 		}()
-		if err := s.stage(context.WithoutCancel(ctx), by); err != nil && s.Log != nil {
-			s.Log.Warn("actualización", "err", err)
+		if _, err := s.stage(context.WithoutCancel(ctx), by); err != nil && s.Log != nil {
+			s.Log.Warn("descarga de actualización", "err", err)
 		}
 	}()
 	return nil
 }
 
-func (s *Service) stage(ctx context.Context, by string) error {
-	p := &Status{ID: fmt.Sprint(now()), Kind: "update", From: Current, Steps: UpdateSteps(), By: by, Started: now()}
-	fail := func(err error) error {
+func (s *Service) stage(ctx context.Context, by string) (*Staged, error) {
+	p := &Status{ID: fmt.Sprint(now()), Kind: "download", From: Current, Steps: DownloadSteps(), By: by, Started: now()}
+	fail := func(err error) (*Staged, error) {
 		p.Done, p.Error, p.Finished = true, err.Error(), now()
 		for i := range p.Steps {
 			if p.Steps[i].State == "running" {
@@ -188,7 +222,7 @@ func (s *Service) stage(ctx context.Context, by string) error {
 			}
 		}
 		s.setProgress(p)
-		return err
+		return nil, err
 	}
 	p.Set("download", "running", "Leyendo el manifiesto")
 	s.setProgress(p)
@@ -200,7 +234,15 @@ func (s *Service) stage(ctx context.Context, by string) error {
 	if !Newer(p.To, Current) {
 		return fail(fmt.Errorf("ya tienes la última versión (%s)", Current))
 	}
+	if st := s.Staged(); st != nil && st.Info == p.To {
+		p.Set("download", "ok", "ya estaba descargada")
+		p.Set("verify", "ok", "Firma Ed25519 válida · SHA-256 coincide")
+		p.Done, p.OK, p.Finished = true, true, now()
+		s.setProgress(p)
+		return st, nil
+	}
 	dir := filepath.Join(StagedDir(s.DataDir), fmt.Sprintf("%s-b%d", m.Version, m.Build))
+	os.Remove(stagedPath(s.DataDir))
 	os.RemoveAll(StagedDir(s.DataDir))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fail(err)
@@ -212,21 +254,22 @@ func (s *Service) stage(ctx context.Context, by string) error {
 		return fail(err)
 	}
 	// Primero el binario de esta máquina; el de la otra arquitectura es para los agentes.
-	keys := []string{"linux-" + runtime.GOARCH}
+	mine := ArchAsset()
+	keys := []string{mine}
 	for k := range m.Assets {
-		if k != keys[0] {
+		if k != mine {
 			keys = append(keys, k)
 		}
+	}
+	if _, ok := m.Assets[mine]; !ok {
+		return fail(fmt.Errorf("esta versión no trae binario para %s", runtime.GOARCH))
 	}
 	var total, done int64
 	for _, k := range keys {
 		total += m.Assets[k].Size
 	}
 	for _, k := range keys {
-		a, ok := m.Assets[k]
-		if !ok {
-			return fail(fmt.Errorf("esta versión no trae binario para %s", runtime.GOARCH))
-		}
+		a := m.Assets[k]
 		if a.Size > maxBinary {
 			return fail(errors.New("binario demasiado grande"))
 		}
@@ -234,9 +277,9 @@ func (s *Service) stage(ctx context.Context, by string) error {
 			p.Progress("download", float64(done+n)/float64(max(total, 1)), fmt.Sprintf("%s · %.1f de %.1f MB", a.Name, float64(done+n)/1e6, float64(total)/1e6))
 			s.setProgress(p)
 		}); err != nil {
-			if k != keys[0] {
+			if k != mine {
 				os.Remove(filepath.Join(dir, a.Name))
-				continue // sin el de la otra arquitectura, igual se actualiza esta máquina
+				continue // sin el de la otra arquitectura igual se actualiza esta máquina
 			}
 			return fail(err)
 		}
@@ -250,12 +293,14 @@ func (s *Service) stage(ctx context.Context, by string) error {
 		return fail(err)
 	}
 	p.Set("verify", "ok", "Firma Ed25519 válida · SHA-256 coincide")
-	p.Set("backup", "running", "Esperando al ayudante root")
-	s.setProgress(p)
-	if err := s.Install(ctx, "update", dir, by); err != nil {
+	a := m.Assets[mine]
+	st := &Staged{Info: m.Info(), Dir: dir, Asset: a.Name, SHA256: a.SHA256, Command: Command(dir, a.Name), At: now()}
+	if err := writeJSON(stagedPath(s.DataDir), st, 0o644); err != nil {
 		return fail(err)
 	}
-	return nil
+	p.Done, p.OK, p.Finished = true, true, now()
+	s.setProgress(p)
+	return st, nil
 }
 
 func (s *Service) download(ctx context.Context, a Asset, dst string, tick func(int64)) error {
@@ -307,29 +352,10 @@ func (s *Service) download(ctx context.Context, a Asset, dst string, tick func(i
 	return f.Close()
 }
 
-// Rollback le pide al ayudante volver al respaldo id.
-func (s *Service) Rollback(ctx context.Context, id, by string) error {
-	if _, err := BackupInfoPublic(s.DataDir, id); err != nil {
-		return err
-	}
-	return s.Install(ctx, "rollback", id, by)
-}
-
-// BackupInfoPublic: el panel no puede leer los respaldos (son de root); valida el id contra el historial.
-func BackupInfoPublic(dataDir, id string) (Info, error) {
-	if !backupID.MatchString(id) {
-		return Info{}, errors.New("respaldo no válido")
-	}
-	for _, e := range ReadHistory(dataDir) {
-		if e.OK && e.Backup == id {
-			return e.From, nil
-		}
-	}
-	return Info{}, errors.New("ese respaldo no está en el historial")
-}
-
-// Loop revisa cada 6 horas. Avisa una vez por versión nueva y, con las automáticas activas, la instala.
+// Loop revisa cada 6 horas. Con las descargas automáticas activas, descarga y verifica la versión nueva; en
+// los dos casos avisa una vez por versión.
 func (s *Service) Loop(ctx context.Context) {
+	s.Staged() // limpia lo que ya se instaló
 	select {
 	case <-ctx.Done():
 		return
@@ -341,20 +367,27 @@ func (s *Service) Loop(ctx context.Context) {
 		res := s.Check(ctx)
 		if res.Available && res.Manifest != nil {
 			m := res.Manifest
-			auto := s.Auto != nil && s.Auto(ctx) && !Current.Dev()
-			if s.Notify != nil {
-				body := "Se instala sola en los próximos minutos."
-				if !auto {
-					body = "Instálala desde Ajustes del panel → Actualizaciones."
-				}
-				if len(m.Breaking) > 0 {
-					body += " Trae cambios que requieren atención."
-				}
-				s.Notify(ctx, fmt.Sprintf("UltraConsole %s disponible", m.Info()), body, fmt.Sprintf("update:%s:%d", m.Version, m.Build))
+			key := fmt.Sprintf("update:%s:%d", m.Version, m.Build)
+			body := "Está en Ajustes del panel → Actualizaciones."
+			ready := false
+			if s.Auto != nil && s.Auto(ctx) && !s.isRunning() {
+				s.mu.Lock()
+				s.running = true
+				s.mu.Unlock()
+				_, err := s.stage(ctx, "descarga automática")
+				s.mu.Lock()
+				s.running = false
+				s.mu.Unlock()
+				ready = err == nil
 			}
-			// Con cambios que rompen compatibilidad no se instala sola: la decide alguien.
-			if auto && len(m.Breaking) == 0 {
-				s.Start(ctx, "actualización automática")
+			if ready {
+				body = "Ya está descargada y verificada. El comando para instalarla está en Ajustes del panel → Actualizaciones."
+			}
+			if len(m.Breaking) > 0 {
+				body += " Trae cambios que requieren atención."
+			}
+			if s.Notify != nil {
+				s.Notify(ctx, fmt.Sprintf("UltraConsole %s disponible", m.Info()), body, key)
 			}
 		}
 		select {
@@ -363,4 +396,10 @@ func (s *Service) Loop(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+func (s *Service) isRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
 }

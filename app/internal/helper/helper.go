@@ -214,8 +214,6 @@ func (s *Server) dispatch(ctx context.Context, r Request) (any, error) {
 		return nil, installGit(ctx)
 	case "https":
 		return s.https(r)
-	case "upgrade", "rollback":
-		return s.upgrade(ctx, r)
 	}
 	return nil, userErr("Operación desconocida.")
 }
