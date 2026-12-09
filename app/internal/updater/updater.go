@@ -112,7 +112,7 @@ type Change struct {
 	PR   int    `json:"pr,omitempty"`
 }
 
-// Check es el resultado de una revisión hecha en el build (VirusTotal, govulncheck, Trivy…).
+// Check es el resultado de una revisión hecha en el build (govulncheck, Trivy, atestación…).
 type Check struct {
 	Name    string `json:"name"`
 	Status  string `json:"status"` // ok, warn, fail, skipped

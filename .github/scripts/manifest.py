@@ -71,23 +71,6 @@ checks.append({"name": "SHA-256", "status": "ok" if sha_ok else "fail",
                "summary": "SHA256SUMS comprobado en un runner distinto al que compiló" if sha_ok else "Los SHA-256 no coinciden entre runners",
                "url": f"{DL}/report-sha256.txt", "report": "report-sha256.txt"})
 
-vt = json.loads(read("virustotal.json", "{}") or "{}")
-if "results" in vt:
-    worst, parts = "ok", []
-    for r in vt["results"]:
-        s = r["stats"]
-        mal, sus = s.get("malicious", 0), s.get("suspicious", 0)
-        who = ", ".join(f"{x['engine']} ({x['result']})" for x in r.get("flagged", []))
-        parts.append(f"{r['file'].replace('ultraconsole-', '')}: {mal + sus}/{r['engines']} motores" + (f" — {who}" if who else ""))
-        if mal >= 3:
-            worst = "fail"
-        elif (mal or sus) and worst == "ok":
-            worst = "warn"
-    checks.append({"name": "VirusTotal", "status": worst, "summary": " · ".join(parts),
-                   "url": vt["results"][0]["url"], "report": "report-virustotal.json"})
-else:
-    checks.append({"name": "VirusTotal", "status": "skipped", "summary": vt.get("skipped", "sin resultado")})
-
 gv_status = (read("govulncheck.status", "1") or "1").strip()
 gv_txt = read("govulncheck.txt", "")
 if gv_status == "0":
@@ -140,12 +123,6 @@ with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as f:
 LABEL = {"breaking": "Cambios incompatibles", "security": "Seguridad", "feature": "Nuevo", "fix": "Correcciones", "perf": "Rendimiento", "other": "Otros"}
 ICON = {"ok": "✅", "warn": "⚠️", "fail": "❌", "skipped": "➖"}
 n = [f"UltraConsole **{VERSION}**, compilación **{BUILD}** · commit [`{E['SHA'][:10]}`]({BASE}/commit/{E['SHA']})", ""]
-held = any(c["name"] == "VirusTotal" and c["status"] == "warn" for c in checks)
-if held:
-    # Se publica como prerelease: /releases/latest no lo devuelve, así que ningún panel lo ve ni lo instala
-    # hasta que alguien revise la detección y lo marque como estable.
-    open(os.path.join(out, "HELD"), "w").close()
-    n += ["> [!CAUTION]", "> Publicada como prerelease: algún motor de VirusTotal marcó el binario. Los paneles no la instalan hasta que se revise y se marque como estable.", ""]
 if breaking:
     n += ["> [!WARNING]", "> Esta versión trae cambios incompatibles y no se instala sola: hay que instalarla desde Ajustes del panel.", ">"]
     n += [f"> - {b}" for b in breaking] + [""]

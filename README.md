@@ -17,7 +17,7 @@ Cada versión se compila en GitHub Actions desde `master` y se publica en [Relea
 - `manifest.json`: versión, compilación, commit, cambios y SHA-256 de cada binario.
 - `manifest.json.sig`: firma Ed25519 del manifiesto. La clave pública va dentro del binario; el panel no instala nada cuya firma o SHA-256 no coincidan.
 - Atestación de origen de GitHub (SLSA): `gh attestation verify ultraconsole-linux-amd64 --repo ultraconsole-org/ultraconsole`
-- Resultados de VirusTotal, govulncheck y Trivy, con enlaces a los informes completos.
+- Resultados de govulncheck y Trivy, con enlaces a los informes completos.
 
 Para comprobar un binario a mano:
 

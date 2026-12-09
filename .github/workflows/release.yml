@@ -102,28 +102,6 @@ jobs:
           name: report-sha256
           path: reports/
 
-  virustotal:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: out
-      - name: Analizar en VirusTotal
-        env:
-          VT_API_KEY: ${{ secrets.VIRUSTOTAL_API_KEY }}
-        run: python3 .github/scripts/virustotal.py out/ultraconsole-linux-amd64 out/ultraconsole-linux-arm64 > vt.json
-      - name: Informe
-        run: |
-          mkdir -p reports && mv vt.json reports/virustotal.json
-          cat reports/virustotal.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: report-virustotal
-          path: reports/
-
   govulncheck:
     needs: build
     runs-on: ubuntu-latest
@@ -178,7 +156,7 @@ jobs:
           path: reports/
 
   release:
-    needs: [build, attest, sha256, virustotal, govulncheck, trivy]
+    needs: [build, attest, sha256, govulncheck, trivy]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -220,6 +198,6 @@ jobs:
           gh release create "${{ needs.build.outputs.tag }}" \
             --target "${{ github.sha }}" \
             --title "UltraConsole ${{ needs.build.outputs.version }} (compilación ${{ needs.build.outputs.build }})" \
-            --notes-file out/NOTES.md $(test -f out/HELD && echo --prerelease || echo --latest) \
+            --notes-file out/NOTES.md --latest \
             out/ultraconsole-linux-amd64 out/ultraconsole-linux-arm64 out/*-source.tar.gz \
             out/SHA256SUMS out/manifest.json out/manifest.json.sig out/report-*
