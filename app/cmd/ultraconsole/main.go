@@ -54,8 +54,6 @@ Uso:
                                   cambia la contraseña de una cuenta y cierra sus sesiones
   ultraconsole uninstall [--purge] quita el panel; --purge borra también su configuración y base de datos.
                                   La carpeta de los servidores nunca se borra.
-  ultraconsole verify-update CARPETA
-                                  verifica una versión descargada por el panel (el panel muestra el comando)
   ultraconsole rollback [--list] [--to RESPALDO]
                                   vuelve a la versión anterior: binario, configuración y base de datos
   ultraconsole update [--no-helper]
@@ -106,8 +104,6 @@ func main() {
 		} else {
 			fmt.Println(updater.Current)
 		}
-	case "verify-update":
-		err = cmdVerifyUpdate(os.Args[2:])
 	case "rollback":
 		err = cmdRollback(os.Args[2:])
 	case "sign-manifest":
@@ -137,14 +133,12 @@ func cmdInstall(args []string) error {
 	fs.StringVar(&a.ServersDir, "servers-dir", config.Default().ServersDir, "carpeta de los servidores")
 	fs.BoolVar(&a.OpenFirewall, "open-firewall", false, "abrir los puertos en ufw si está activo")
 	fs.BoolVar(&a.NoHelper, "no-helper", false, "no instalar el ayudante root (conectar servidores de otras carpetas y BuildTools sin git quedan desactivados)")
-	noAuto := fs.Bool("no-auto-update", false, "no descargar solas las versiones nuevas (solo avisar)")
 	yes := fs.Bool("yes", false, "no pedir confirmación")
 	agent := fs.Bool("agent", false, "instalar el agente en vez del panel")
 	var ag install.AgentAnswers
 	fs.StringVar(&ag.Panel, "panel", "", "dirección del panel (agente)")
 	fs.StringVar(&ag.Token, "token", "", "código de vinculación (agente)")
 	fs.Parse(args)
-	a.AutoUpdate = !*noAuto
 
 	if err := install.Preflight(); err != nil {
 		return err
@@ -255,12 +249,6 @@ func cmdServe(args []string) error {
 		DataDir: cfg.DataDir,
 		Log:     log,
 		UA:      mc.UserAgent,
-		Auto: func(ctx context.Context) bool {
-			if v, ok := srv.Reg.Setting(ctx, "auto_update"); ok && v != "" {
-				return v == "on"
-			}
-			return !cfg.NoAutoUpdate
-		},
 		// Los avisos son por servidor: el de una versión nueva se anota en cada uno, con la misma clave.
 		Notify: func(ctx context.Context, title, body, key string) {
 			list, err := srv.Reg.List(ctx)
@@ -489,29 +477,6 @@ func cmdUninstall(args []string) error {
 	return nil
 }
 
-// cmdVerifyUpdate copia a una carpeta de root la versión que el panel descargó y la verifica allí. Lo ejecuta el
-// binario instalado, que es de confianza: no ejecuta lo descargado.
-func cmdVerifyUpdate(args []string) error {
-	if len(args) != 1 {
-		return errors.New("uso: sudo ultraconsole verify-update CARPETA (el panel muestra el comando completo)")
-	}
-	if os.Geteuid() != 0 {
-		return errors.New("ejecútalo como root: sudo ultraconsole verify-update " + args[0])
-	}
-	cfg, err := config.Load(config.File)
-	if err != nil {
-		return errors.New("las actualizaciones se instalan en la máquina del panel")
-	}
-	dir, _ := filepath.Abs(args[0])
-	m, err := updater.PrepareInstall(cfg.DataDir, dir)
-	if err != nil {
-		return err
-	}
-	a := m.Assets[updater.ArchAsset()]
-	fmt.Printf("  ✓ Firma Ed25519 del manifiesto válida\n  ✓ SHA-256 de %s: %s\n  ✓ UltraConsole %s listo en %s\n", a.Name, a.SHA256, m.Info(), updater.IncomingDir())
-	return nil
-}
-
 // cmdUpgradeInstall: «install» en una máquina que ya tiene UltraConsole. Compara versiones y, si esta es más
 // nueva, actualiza.
 func cmdUpgradeInstall(yes bool) error {
@@ -527,8 +492,13 @@ func cmdUpgradeInstall(yes bool) error {
 	case updater.Newer(from, to):
 		return fmt.Errorf("la versión instalada (%s) es más nueva que esta (%s). Para volver a una anterior: sudo ultraconsole rollback", from, to)
 	}
-	self, _ := os.Executable()
-	m := updater.LocalManifest(filepath.Dir(self))
+	// Los cambios de esta versión salen del manifiesto firmado publicado; sin conexión se actualiza igual.
+	var m *updater.Manifest
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if lm, err := updater.FetchManifest(ctx, "UltraConsole/"+version); err == nil && lm.Version == to.Version && lm.Build == to.Build {
+		m = lm
+	}
+	cancel()
 	if !yes {
 		ok, err := install.AskUpgrade(from, to, m, install.AgentInstalled() && !install.Installed())
 		if err != nil {
@@ -553,9 +523,6 @@ func cmdUpgradeInstall(yes bool) error {
 	}
 	err = updater.Upgrade(cfg.DataDir, from, m, os.Getenv("SUDO_USER"), func() error { return install.Update(install.HelperInstalled()) },
 		func(s string) { fmt.Println("  · " + s) })
-	if strings.HasPrefix(filepath.Dir(self), updater.IncomingDir()) {
-		os.RemoveAll(updater.IncomingDir())
-	}
 	if err != nil {
 		return err
 	}

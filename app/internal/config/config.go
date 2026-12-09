@@ -46,9 +46,6 @@ type Config struct {
 	UnitPrefix string `toml:"unit_prefix,omitempty"`
 	// Socket del ayudante root.
 	HelperSocket string `toml:"helper_socket,omitempty"`
-	// NoAutoUpdate desactiva la descarga automática de versiones nuevas (se elige al instalar; después se
-	// cambia desde Ajustes del panel, que manda sobre esto).
-	NoAutoUpdate bool `toml:"no_auto_update,omitempty"`
 }
 
 func (c *Config) DBPath() string    { return filepath.Join(c.DataDir, "panel.db") }

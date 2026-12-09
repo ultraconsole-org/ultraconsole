@@ -20,6 +20,7 @@ import (
 	"ultraconsole/internal/config"
 	"ultraconsole/internal/nodes"
 	"ultraconsole/internal/servers"
+	"ultraconsole/internal/updater"
 )
 
 // Máquinas con agente: el panel autoriza, reenvía por el túnel y une las transferencias entre máquinas.
@@ -493,7 +494,7 @@ func (p netPeers) NetLeave(ctx context.Context, sid string, req servers.NetLeave
 func (a *serversAPI) agentInfo(w http.ResponseWriter, r *http.Request, id *account.Identity) {
 	mm := a.m.Machine(r.Context())
 	writeJSON(w, http.StatusOK, nodes.Info{
-		Hostname: mm.Host, OS: mm.OS, Arch: runtime.GOARCH, Version: a.version, IP: mm.IP, Cores: mm.Cores,
+		Hostname: mm.Host, OS: mm.OS, Arch: runtime.GOARCH, Version: a.version, Build: updater.Current.Build, IP: mm.IP, Cores: mm.Cores,
 		RAMGB: float64(mm.RAMMB) / 1024, DiskGB: float64(mm.DiskMB) / 1024, FreeGB: float64(mm.FreeDiskMB) / 1024,
 	})
 }
@@ -621,7 +622,15 @@ func (a *serversAPI) nodesList(w http.ResponseWriter, r *http.Request, id *accou
 		a.nodeFail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "invites": inv, "arch": runtime.GOARCH})
+	// La última versión publicada y sus comandos por arquitectura: cada máquina se actualiza con los de la suya.
+	var upd any
+	if last := a.upd.Fresh(r.Context()); last != nil && last.Manifest != nil {
+		m := last.Manifest
+		upd = map[string]any{"info": m.Info(), "commands": map[string]*updater.Commands{
+			"amd64": updater.CommandsFor(m, "amd64"), "arm64": updater.CommandsFor(m, "arm64"),
+		}}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "invites": inv, "arch": runtime.GOARCH, "update": upd})
 }
 
 func (a *serversAPI) nodeInvite(w http.ResponseWriter, r *http.Request, id *account.Identity) {

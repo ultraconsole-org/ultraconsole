@@ -1,14 +1,13 @@
-// Package updater busca, verifica e instala versiones nuevas de UltraConsole.
+// Package updater busca versiones nuevas de UltraConsole y las instala cuando una persona lo pide.
 //
 // Cada versión se publica en GitHub con un manifiesto (manifest.json) firmado con Ed25519. La clave pública va
-// dentro del binario, así que el panel no confía en que algo venga de GitHub: solo instala un binario si la
-// firma del manifiesto es válida y el SHA-256 del archivo coincide con el que el manifiesto declara.
+// dentro del binario: el panel solo confía en un manifiesto con firma válida.
 //
-// El panel corre sin privilegios y nunca instala: descarga y verifica la versión nueva en <data_dir>/updates y
-// muestra el comando para instalarla. Ese comando lo ejecuta una persona con sudo: el binario instalado vuelve a
-// verificar todo en una carpeta de root (verify-update) y después el binario nuevo se instala como una
-// actualización (install), que respalda binario, configuración y base de datos, reemplaza el binario, reinicia
-// el panel y, si no arranca, vuelve solo a la versión anterior.
+// El panel corre sin privilegios y nunca descarga ni ejecuta binarios: revisa el manifiesto cada 6 horas y, si
+// hay una versión nueva, muestra dos comandos, uno para descargar el binario de la arquitectura de la máquina y
+// otro para ejecutarlo como instalador. El instalador detecta la instalación, pregunta, respalda binario,
+// configuración y base de datos, reemplaza el binario, reinicia el panel y, si no arranca, vuelve solo a la
+// versión anterior.
 package updater
 
 import (
@@ -55,14 +54,15 @@ func SetCurrent(version, build, commit, date string) {
 	Current = Info{Version: version, Build: b, Commit: commit, Date: date}
 }
 
-// Dev: compilado a mano, sin número de compilación. No se actualiza solo.
+// Dev: compilado a mano, fuera de GitHub Actions. Las versiones publicadas llevan un número de compilación
+// interno, que no se muestra: cada versión se publica una sola vez.
 func (i Info) Dev() bool { return i.Build == 0 }
 
 func (i Info) String() string {
 	if i.Build == 0 {
-		return i.Version
+		return i.Version + " (desarrollo)"
 	}
-	return fmt.Sprintf("%s (compilación %d)", i.Version, i.Build)
+	return i.Version
 }
 
 // Newer dice si a es posterior a b: primero la versión (x.y.z), y con la misma versión, la compilación.
@@ -209,15 +209,13 @@ func FileSHA256(p string) (string, int64, error) {
 
 /* ---------- Archivos compartidos entre el panel y el instalador ---------- */
 
-// Dir: <data_dir>/updates. El panel descarga en staged; el instalador (root) escribe estado e historial, que el
-// panel lee. Los respaldos quedan solo para root.
-func Dir(dataDir string) string       { return filepath.Join(dataDir, "updates") }
-func StagedDir(dataDir string) string { return filepath.Join(Dir(dataDir), "staged") }
+// Dir: <data_dir>/updates. El panel guarda la última comprobación; el instalador (root) escribe estado e
+// historial, que el panel lee. Los respaldos quedan solo para root.
+func Dir(dataDir string) string { return filepath.Join(dataDir, "updates") }
 
 // BackupsDir es de root (0700), fuera de la carpeta del panel: un panel comprometido no puede cambiar un
 // respaldo para que la vuelta atrás instale otra cosa.
 func BackupsDir(string) string         { return "/var/backups/ultraconsole" }
-func incomingDir() string              { return "/var/backups/ultraconsole/incoming" }
 func statusPath(dataDir string) string { return filepath.Join(Dir(dataDir), "status.json") }
 func historyPath(dataDir string) string {
 	return filepath.Join(Dir(dataDir), "history.json")
@@ -270,14 +268,7 @@ func (s *Status) Progress(key string, frac float64, detail string) {
 	}
 }
 
-// DownloadSteps: lo que hace el panel. InstallSteps: lo que hace el instalador cuando el usuario lo ejecuta.
-func DownloadSteps() []Step {
-	return []Step{
-		{Key: "download", Label: "Descarga", State: "pending"},
-		{Key: "verify", Label: "Firma y SHA-256", State: "pending"},
-	}
-}
-
+// InstallSteps: lo que hace el instalador cuando el usuario lo ejecuta.
 func InstallSteps() []Step {
 	return []Step{
 		{Key: "backup", Label: "Respaldo de binario, configuración y base de datos", State: "pending"},

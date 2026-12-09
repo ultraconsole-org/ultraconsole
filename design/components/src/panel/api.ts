@@ -70,6 +70,6 @@ let versionCache: string | null = null;
 export async function panelVersion(): Promise<string> {
   if (versionCache) return versionCache;
   const r = await fetch("/api/health").then((x) => x.json() as Promise<{ version?: string; build?: number }>);
-  versionCache = r.version ? (r.build ? `${r.version} · compilación ${r.build}` : r.version) : "";
+  versionCache = r.version ?? "";
   return versionCache;
 }
