@@ -1,0 +1,8 @@
+# Excepciones revisadas a mano. Cada una dice por qué no aplica.
+misconfigurations:
+  - id: DS-0002
+    paths: ["app/deploy/agent-docker/Dockerfile"]
+    statement: Contenedor de pruebas que simula una VPS; arranca systemd como PID 1, que necesita root. No se publica ni se usa en producción.
+  - id: DS-0026
+    paths: ["app/deploy/agent-docker/Dockerfile"]
+    statement: El mismo contenedor de pruebas; systemd ya supervisa los servicios de adentro.
