@@ -220,6 +220,6 @@ jobs:
           gh release create "${{ needs.build.outputs.tag }}" \
             --target "${{ github.sha }}" \
             --title "UltraConsole ${{ needs.build.outputs.version }} (compilación ${{ needs.build.outputs.build }})" \
-            --notes-file out/NOTES.md --latest \
+            --notes-file out/NOTES.md $(test -f out/HELD && echo --prerelease || echo --latest) \
             out/ultraconsole-linux-amd64 out/ultraconsole-linux-arm64 out/*-source.tar.gz \
             out/SHA256SUMS out/manifest.json out/manifest.json.sig out/report-*

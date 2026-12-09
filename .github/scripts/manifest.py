@@ -77,7 +77,8 @@ if "results" in vt:
     for r in vt["results"]:
         s = r["stats"]
         mal, sus = s.get("malicious", 0), s.get("suspicious", 0)
-        parts.append(f"{r['file'].replace('ultraconsole-', '')}: {mal + sus}/{r['engines']} motores")
+        who = ", ".join(f"{x['engine']} ({x['result']})" for x in r.get("flagged", []))
+        parts.append(f"{r['file'].replace('ultraconsole-', '')}: {mal + sus}/{r['engines']} motores" + (f" — {who}" if who else ""))
         if mal >= 3:
             worst = "fail"
         elif (mal or sus) and worst == "ok":
@@ -139,6 +140,12 @@ with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as f:
 LABEL = {"breaking": "Cambios incompatibles", "security": "Seguridad", "feature": "Nuevo", "fix": "Correcciones", "perf": "Rendimiento", "other": "Otros"}
 ICON = {"ok": "✅", "warn": "⚠️", "fail": "❌", "skipped": "➖"}
 n = [f"UltraConsole **{VERSION}**, compilación **{BUILD}** · commit [`{E['SHA'][:10]}`]({BASE}/commit/{E['SHA']})", ""]
+held = any(c["name"] == "VirusTotal" and c["status"] == "warn" for c in checks)
+if held:
+    # Se publica como prerelease: /releases/latest no lo devuelve, así que ningún panel lo ve ni lo instala
+    # hasta que alguien revise la detección y lo marque como estable.
+    open(os.path.join(out, "HELD"), "w").close()
+    n += ["> [!CAUTION]", "> Publicada como prerelease: algún motor de VirusTotal marcó el binario. Los paneles no la instalan hasta que se revise y se marque como estable.", ""]
 if breaking:
     n += ["> [!WARNING]", "> Esta versión trae cambios incompatibles y no se instala sola: hay que instalarla desde Ajustes del panel.", ">"]
     n += [f"> - {b}" for b in breaking] + [""]

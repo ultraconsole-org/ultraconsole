@@ -4,7 +4,8 @@ COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 UI      := ../design/components
 OUT     := dist/ultraconsole
-LDFLAGS := -s -w -X main.version=$(VERSION) -X main.build=$(BUILD) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+# Sin -s -w: con símbolos, los motores antivirus por ML dan menos falsos positivos con binarios de Go.
+LDFLAGS := -X main.version=$(VERSION) -X main.build=$(BUILD) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
 .PHONY: build ui go release go-release clean
 

@@ -46,13 +46,20 @@ def scan(path):
         raise SystemExit(f"VirusTotal no terminó de analizar {path} en 20 minutos")
     time.sleep(15)
     f = call("GET", f"/files/{sha}")
-    stats = (f or a)["data"]["attributes"].get("last_analysis_stats") or a["data"]["attributes"]["stats"]
+    attrs = (f or a)["data"]["attributes"]
+    stats = attrs.get("last_analysis_stats") or a["data"]["attributes"]["stats"]
+    results = attrs.get("last_analysis_results") or a["data"]["attributes"].get("results") or {}
+    flagged = sorted(
+        ({"engine": k, "category": v.get("category"), "result": v.get("result")} for k, v in results.items() if v.get("category") in ("malicious", "suspicious")),
+        key=lambda x: x["engine"],
+    )
     return {
         "file": os.path.basename(path),
         "sha256": sha,
         "url": f"https://www.virustotal.com/gui/file/{sha}",
         "analysis": analysis,
         "stats": stats,
+        "flagged": flagged,
         "engines": sum(v for k, v in stats.items() if k in ("malicious", "suspicious", "undetected", "harmless")),
     }
 
