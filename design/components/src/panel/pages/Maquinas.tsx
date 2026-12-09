@@ -1,17 +1,19 @@
 import { AlertDialog, Button, Dropdown, Input, Label, Modal, Spinner, TextField, toast } from "@heroui/react";
-import { IconCopy, IconDots, IconPencil, IconPlus, IconUnlink } from "@tabler/icons-react";
+import { IconCopy, IconDots, IconDownload, IconPencil, IconPlus, IconUnlink } from "@tabler/icons-react";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, messageOf } from "../api";
 import { Page, PageHeader, Panel, stagger } from "../common";
 import { refreshServers } from "../servers";
 import { hasGlobal, useAccess } from "../team";
+import { type Commands, InstallSteps } from "./Actualizaciones";
 
 export type NodeInfo = {
   hostname: string;
   os: string;
   arch: string;
   version: string;
+  build?: number;
   ip: string;
   cores: number;
   ramGB: number;
@@ -31,7 +33,19 @@ export type MachineNode = {
   fingerprint: string;
 };
 type Invite = { id: string; name: string; expires: number; by: string };
-type NodesView = { nodes: MachineNode[]; invites: Invite[]; arch: string };
+type Release = { info: { version: string; build: number }; commands: Record<string, Commands | null> };
+type NodesView = { nodes: MachineNode[]; invites: Invite[]; arch: string; update?: Release | null };
+
+/** La versión publicada es más nueva que la del agente de esa máquina. */
+function behind(n: MachineNode, u?: Release | null) {
+  if (!u || !n.info.version) return false;
+  const a = u.info.version.split(".").map(Number);
+  const b = n.info.version.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return u.info.build > (n.info.build ?? 0);
+}
+
+const fmtVer = (v: string, b?: number) => (b ? v : `${v} (desarrollo)`);
 
 export const fetchNodes = () => api.get<NodesView>("/api/nodes");
 
@@ -190,6 +204,35 @@ export function AddModal({ open, onClose, onChanged, known }: { open: boolean; o
   );
 }
 
+function UpdateModal({ node, update, onClose }: { node: MachineNode | null; update?: Release | null; onClose: () => void }) {
+  const c = node && update ? update.commands[node.info.arch] : null;
+  return (
+    <Modal.Backdrop isOpen={!!node} onOpenChange={(v) => !v && onClose()}>
+      <Modal.Container>
+        <Modal.Dialog className="sm:max-w-[640px]">
+          <Modal.Header>
+            <Modal.Heading>Actualizar {node?.name}</Modal.Heading>
+          </Modal.Header>
+          <Modal.Body>
+            {node && update && (
+              <p className="mb-4 text-[13px] text-muted">
+                Tiene {fmtVer(node.info.version, node.info.build)}. Ejecuta esto en esa máquina, con un usuario que tenga sudo, para instalar {fmtVer(update.info.version, update.info.build)}. Sus
+                servidores siguen encendidos.
+              </p>
+            )}
+            {c ? <InstallSteps c={c} /> : <p className="text-[13px] text-danger">Esta versión no trae binario para {node?.info.arch || "esa arquitectura"}.</p>}
+          </Modal.Body>
+          <Modal.Footer>
+            <Button variant="secondary" onPress={onClose}>
+              Cerrar
+            </Button>
+          </Modal.Footer>
+        </Modal.Dialog>
+      </Modal.Container>
+    </Modal.Backdrop>
+  );
+}
+
 function RenameModal({ node, onClose, onChanged }: { node: MachineNode | null; onClose: () => void; onChanged: () => void }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -299,6 +342,7 @@ export function Maquinas() {
   const [err, setErr] = useState("");
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<MachineNode | null>(null);
+  const [updating, setUpdating] = useState<MachineNode | null>(null);
   const [removing, setRemoving] = useState<MachineNode | null>(null);
   const [canceling, setCanceling] = useState("");
 
@@ -378,8 +422,13 @@ export function Maquinas() {
                         <span className={`text-xs ${n.online ? "text-success" : "text-subtle"}`}>{n.online ? "Conectada" : `Sin conexión, vista ${ago(n.lastSeen)}`}</span>
                       </p>
                       <p className="mt-0.5 truncate text-xs text-subtle">
-                        {[n.info.os, n.info.ip, n.info.arch].filter(Boolean).join(" · ")}
+                        {[n.info.os, n.info.ip, n.info.arch, n.info.version && `UltraConsole ${fmtVer(n.info.version, n.info.build)}`].filter(Boolean).join(" · ")}
                       </p>
+                      {behind(n, v?.update) && (
+                        <button className="mt-1 text-xs text-accent hover:underline" onClick={() => setUpdating(n)}>
+                          Actualizar a {fmtVer(v!.update!.info.version, v!.update!.info.build)}
+                        </button>
+                      )}
                     </div>
                     <div className="hidden w-56 shrink-0 text-xs text-muted md:block">
                       {n.info.cores > 0 ? (
@@ -406,9 +455,16 @@ export function Maquinas() {
                         <Dropdown.Menu
                           onAction={(k) => {
                             if (k === "rename") setRenaming(n);
+                            if (k === "update") setUpdating(n);
                             if (k === "remove") setRemoving(n);
                           }}
                         >
+                          {behind(n, v?.update) && (
+                            <Dropdown.Item id="update" textValue="Actualizar">
+                              <IconDownload className="size-4" />
+                              <Label>Actualizar</Label>
+                            </Dropdown.Item>
+                          )}
                           <Dropdown.Item id="rename" textValue="Renombrar">
                             <IconPencil className="size-4" />
                             <Label>Renombrar</Label>
@@ -451,6 +507,7 @@ export function Maquinas() {
       )}
 
       <AddModal open={adding} onClose={() => setAdding(false)} onChanged={load} known={nodes.map((n) => n.id)} />
+      <UpdateModal node={updating} update={v?.update} onClose={() => setUpdating(null)} />
       <RenameModal node={renaming} onClose={() => setRenaming(null)} onChanged={load} />
       <RemoveDialog node={removing} onClose={() => setRemoving(null)} onChanged={load} />
     </Page>

@@ -31,6 +31,7 @@ type Info struct {
 	OS       string  `json:"os"`
 	Arch     string  `json:"arch"`
 	Version  string  `json:"version"`
+	Build    int     `json:"build,omitempty"`
 	IP       string  `json:"ip"`
 	Cores    int     `json:"cores"`
 	RAMGB    float64 `json:"ramGB"`

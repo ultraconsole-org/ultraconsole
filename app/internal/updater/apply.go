@@ -18,8 +18,7 @@ import (
 	"ultraconsole/internal/config"
 )
 
-// Esto corre como root, en una unidad propia de systemd (ultraconsole upgrade-apply): sigue aunque el panel
-// y el ayudante se reinicien a mitad.
+// Esto corre como root, desde el instalador (actualizar) o desde ultraconsole rollback.
 
 const keepBackups = 5
 
@@ -27,46 +26,6 @@ var backupID = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}-[0-9A-Za-z.+_-]{1,60}$`)
 
 // ArchAsset es el nombre del archivo de esta arquitectura en el manifiesto.
 func ArchAsset() string { return "linux-" + runtime.GOARCH }
-
-// VerifyStaged comprueba, por su cuenta, lo que el panel dejó preparado: firma del manifiesto y SHA-256 de cada
-// binario. Devuelve el manifiesto y los binarios verificados (clave del manifiesto → ruta).
-func VerifyStaged(staged string) (*Manifest, map[string]string, error) {
-	raw, err := os.ReadFile(filepath.Join(staged, "manifest.json"))
-	if err != nil {
-		return nil, nil, errors.New("falta el manifiesto")
-	}
-	sig, err := os.ReadFile(filepath.Join(staged, "manifest.json.sig"))
-	if err != nil {
-		return nil, nil, errors.New("falta la firma del manifiesto")
-	}
-	m, err := Verify(raw, string(sig))
-	if err != nil {
-		return nil, nil, err
-	}
-	bins := map[string]string{}
-	for key, a := range m.Assets {
-		p := filepath.Join(staged, a.Name)
-		st, err := os.Lstat(p)
-		if err != nil {
-			continue // la otra arquitectura es opcional
-		}
-		if !st.Mode().IsRegular() {
-			return nil, nil, fmt.Errorf("%s no es un archivo normal", a.Name)
-		}
-		sum, n, err := FileSHA256(p)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !strings.EqualFold(sum, a.SHA256) || n != a.Size {
-			return nil, nil, fmt.Errorf("el SHA-256 de %s no coincide con el manifiesto firmado", a.Name)
-		}
-		bins[key] = p
-	}
-	if bins[ArchAsset()] == "" {
-		return nil, nil, fmt.Errorf("falta el binario para %s", runtime.GOARCH)
-	}
-	return m, bins, nil
-}
 
 func systemctl(args ...string) error {
 	out, err := exec.Command("systemctl", args...).CombinedOutput()
@@ -232,38 +191,6 @@ func BackupInfo(dataDir, id string) (Info, error) {
 	return i, nil
 }
 
-// IncomingDir es donde verify-update deja lo verificado. Es de root: desde ahí se ejecuta el instalador nuevo.
-func IncomingDir() string { return incomingDir() }
-
-// PrepareInstall copia lo que el panel descargó en staged a la carpeta de root y lo verifica allí (firma del
-// manifiesto y SHA-256 de cada binario). Lo corre el binario instalado, a pedido del usuario: no ejecuta nada.
-func PrepareInstall(dataDir, staged string) (*Manifest, error) {
-	base := StagedDir(dataDir)
-	p := filepath.Clean(staged)
-	if real, err := filepath.EvalSymlinks(p); err != nil || real != p || filepath.Dir(p) != base {
-		return nil, fmt.Errorf("%s no es una carpeta de %s", staged, base)
-	}
-	os.MkdirAll(BackupsDir(dataDir), 0o700)
-	os.Chmod(BackupsDir(dataDir), 0o700)
-	os.RemoveAll(incomingDir())
-	if err := os.MkdirAll(incomingDir(), 0o700); err != nil {
-		return nil, err
-	}
-	if err := copyFlat(p, incomingDir()); err != nil {
-		return nil, err
-	}
-	m, _, err := VerifyStaged(incomingDir())
-	if err != nil {
-		os.RemoveAll(incomingDir())
-		return nil, err
-	}
-	if !Newer(m.Info(), Current) {
-		os.RemoveAll(incomingDir())
-		return nil, fmt.Errorf("%s no es más nueva que la instalada (%s)", m.Info(), Current)
-	}
-	return m, nil
-}
-
 // InstalledInfo lee la versión del panel instalado.
 func InstalledInfo() (Info, error) {
 	out, err := exec.Command(config.BinPath, "version", "--json").Output()
@@ -276,20 +203,6 @@ func InstalledInfo() (Info, error) {
 		return Info{Version: strings.TrimSpace(string(out))}, nil
 	}
 	return i, nil
-}
-
-// LocalManifest lee el manifiesto firmado que acompaña a este binario (para mostrar los cambios al actualizar).
-func LocalManifest(dir string) *Manifest {
-	raw, err1 := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	sig, err2 := os.ReadFile(filepath.Join(dir, "manifest.json.sig"))
-	if err1 != nil || err2 != nil {
-		return nil
-	}
-	m, err := Verify(raw, string(sig))
-	if err != nil {
-		return nil
-	}
-	return m
 }
 
 // Upgrade reemplaza el panel instalado (from) por este binario (Current). update hace el reemplazo y reescribe
@@ -342,7 +255,6 @@ func Upgrade(dataDir string, from Info, m *Manifest, by string, update func() er
 	st.Done, st.OK, st.Finished = true, true, now()
 	WriteStatus(dataDir, st)
 	appendHistory(dataDir, Entry{ID: st.ID, Kind: "update", From: from, To: Current, OK: true, By: by, At: now(), Backup: id, Manifest: m})
-	os.RemoveAll(StagedDir(dataDir))
 	pruneBackups(dataDir)
 	return nil
 }

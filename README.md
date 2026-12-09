@@ -1,46 +1,52 @@
 # UltraConsole
 
-Panel autoalojado y gratuito para administrar servidores de Minecraft en Linux: Paper, Purpur, Folia, Spigot, Velocity y BungeeCord, en una o varias máquinas.
+A free, self-hosted panel to run Minecraft servers on Linux: Paper, Purpur, Folia, Spigot, Velocity and BungeeCord, on one machine or several.
 
-## Instalación
+## Install
 
-```sh
-sudo ./ultraconsole install
-```
-
-El instalador pregunta la cuenta del propietario, cómo se accede al panel (IP y puerto, detrás de un proxy o con Let's Encrypt), la carpeta de los servidores y si las versiones nuevas se instalan solas. Funciona en amd64 y arm64 con systemd.
-
-## Actualizar
-
-El panel revisa cada 6 horas si hay una versión nueva. Si la hay, la descarga y la verifica (o lo hace al pulsar "Descargar" en Ajustes del panel → Actualizaciones) y muestra el comando para instalarla:
+Download the binary for your machine from the [latest release](https://github.com/ultraconsole-org/ultraconsole/releases/latest) and run the installer:
 
 ```sh
-sudo ultraconsole verify-update /var/lib/ultraconsole/updates/staged/<versión> && sudo sh -c 'cd /var/backups/ultraconsole/incoming && chmod 700 ultraconsole-linux-amd64 && ./ultraconsole-linux-amd64 install'
+curl -fLo ultraconsole https://github.com/ultraconsole-org/ultraconsole/releases/latest/download/ultraconsole-linux-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+chmod +x ultraconsole && sudo ./ultraconsole install
 ```
 
-El UltraConsole instalado vuelve a verificar la versión descargada en una carpeta de root. Después, el binario nuevo detecta la instalación, muestra los cambios y pregunta si actualizar. Respalda binario, configuración y base de datos, y si el panel no arranca con la versión nueva vuelve solo a la anterior. Para volver atrás a mano: `sudo ultraconsole rollback`.
+The installer asks for the owner account, how the panel is reached (IP and port, behind a reverse proxy, or HTTPS with Let's Encrypt) and where the servers live. It runs on amd64 and arm64 with systemd.
 
-## Versiones y verificación
+To manage another machine from the same panel, open Machines and add it: the panel gives you the command that installs the agent there.
 
-Cada versión se compila en GitHub Actions desde `master` y se publica en [Releases](https://github.com/ultraconsole-org/ultraconsole/releases) con:
+## Updating
 
-- `manifest.json`: versión, compilación, commit, cambios y SHA-256 de cada binario.
-- `manifest.json.sig`: firma Ed25519 del manifiesto. La clave pública va dentro del binario; el panel no instala nada cuya firma o SHA-256 no coincidan.
-- Atestación de origen de GitHub (SLSA): `gh attestation verify ultraconsole-linux-amd64 --repo ultraconsole-org/ultraconsole`
-- Resultados de govulncheck y Trivy, con enlaces a los informes completos.
-
-Para comprobar un binario a mano:
+The panel checks for a new version every 6 hours. When there is one, Panel settings → Updates shows two commands for the machine's architecture: one downloads the binary from GitHub and the other runs it as the installer.
 
 ```sh
-sha256sum -c SHA256SUMS
+curl -fLo uc https://github.com/ultraconsole-org/ultraconsole/releases/download/<tag>/ultraconsole-linux-amd64
+chmod +x uc && sudo ./uc install
 ```
 
-## Desarrollo
+The installer detects the installed version, shows what changed and asks before updating. It backs up the binary, configuration and database, and if the panel does not start with the new version it rolls back on its own. Remote machines are updated the same way, with the commands Machines shows for each one. To go back by hand: `sudo ultraconsole rollback`.
+
+## Releases and verification
+
+Every release is built by GitHub Actions from `master` and published under [Releases](https://github.com/ultraconsole-org/ultraconsole/releases) with:
+
+- `manifest.json`: version, commit, changes and the SHA-256 of each binary.
+- `manifest.json.sig`: Ed25519 signature of the manifest. The public key ships inside the binary, and the panel only trusts a manifest with a valid signature.
+- GitHub build provenance (SLSA): `gh attestation verify ultraconsole-linux-amd64 --repo ultraconsole-org/ultraconsole`
+- govulncheck and Trivy results, with links to the full reports.
+
+To check a binary by hand:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+```
+
+## Development
 
 ```sh
 cd app
-make build            # interfaz + binario de esta máquina
-make release          # binarios linux-amd64 y linux-arm64
+make build            # web UI + binary for this machine
+make release          # linux-amd64 and linux-arm64 binaries
 ```
 
-Ramas: `develop` recibe el trabajo; `master` solo cambia por pull request y cada cambio publica una versión.
+Branches: `develop` takes the work; `master` only changes through pull requests. A release is published when `VERSION` changes on `master`.

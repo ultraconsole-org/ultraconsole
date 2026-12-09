@@ -39,6 +39,7 @@ def git(*a):
 
 prev = git("describe", "--tags", "--abbrev=0", "HEAD^") if git("tag") else ""
 rng = f"{prev}..HEAD" if prev else "HEAD"
+FIRST = not prev
 TYPES = {"feat": "feature", "fix": "fix", "perf": "perf", "security": "security", "sec": "security"}
 changes, breaking = [], []
 for entry in git("log", rng, "--no-merges", "--format=%s%x1f%b%x1e").split("\x1e"):
@@ -62,24 +63,27 @@ for entry in git("log", rng, "--no-merges", "--format=%s%x1f%b%x1e").split("\x1e
         breaking.append(b.group(1).strip() if b else change["text"])
         change["type"] = "breaking"
 
+if FIRST:
+    changes, breaking = [{"type": "feature", "text": "First release."}], []
+
 # ---------- Revisiones ----------
 checks = []
 
 sha_txt = read("sha256.txt", "")
 sha_ok = sha_txt and all(l.endswith(": OK") for l in sha_txt.strip().splitlines())
 checks.append({"name": "SHA-256", "status": "ok" if sha_ok else "fail",
-               "summary": "SHA256SUMS comprobado en un runner distinto al que compiló" if sha_ok else "Los SHA-256 no coinciden entre runners",
+               "summary": "SHA256SUMS verified on a different runner than the one that built it" if sha_ok else "SHA-256 checksums do not match across runners",
                "url": f"{DL}/report-sha256.txt", "report": "report-sha256.txt"})
 
 gv_status = (read("govulncheck.status", "1") or "1").strip()
 gv_txt = read("govulncheck.txt", "")
 if gv_status == "0":
-    gv = ("ok", "Ninguna vulnerabilidad conocida alcanzable desde el código ni sus dependencias")
+    gv = ("ok", "No known vulnerabilities reachable from the code or its dependencies")
 elif gv_status == "3":
     n = len(set(re.findall(r"GO-\d{4}-\d+", gv_txt.split("informational")[0] if "informational" in gv_txt else gv_txt)))
-    gv = ("fail", f"{n} vulnerabilidad(es) alcanzable(s)")
+    gv = ("fail", f"{n} reachable vulnerabilit{'y' if n == 1 else 'ies'}")
 else:
-    gv = ("fail", "govulncheck no pudo completar el análisis")
+    gv = ("fail", "govulncheck could not complete the analysis")
 checks.append({"name": "govulncheck", "status": gv[0], "summary": gv[1], "url": f"{DL}/report-govulncheck.txt", "report": "report-govulncheck.txt"})
 
 def trivy(name):
@@ -97,14 +101,14 @@ s2, sec2, mis2 = trivy("trivy-bin.json")
 crit, high = s1.get("CRITICAL", 0) + s2.get("CRITICAL", 0), s1.get("HIGH", 0) + s2.get("HIGH", 0)
 secrets, misconf = sec1 + sec2, mis1 + mis2
 status = "fail" if secrets or crit else ("warn" if high or misconf else "ok")
-summary = f"{secrets} secretos · {crit} vulnerabilidades críticas · {high} altas · {misconf} configuraciones inseguras"
+summary = f"{secrets} secrets · {crit} critical vulnerabilities · {high} high · {misconf} insecure configurations"
 ver = (read("trivy.version", "") or "").strip()
 checks.append({"name": "Trivy", "status": status, "summary": summary + (f" ({ver})" if ver else ""),
                "url": f"{DL}/report-trivy-fs.json", "report": "report-trivy-fs.json"})
 
 att = E.get("ATTESTATION_URL", "")
-checks.append({"name": "Atestación de origen", "status": "ok" if att else "fail",
-               "summary": "Procedencia SLSA firmada por GitHub para los dos binarios y el código fuente", "url": att or None})
+checks.append({"name": "Build provenance", "status": "ok" if att else "fail",
+               "summary": "SLSA provenance signed by GitHub for both binaries and the source code", "url": att or None})
 
 manifest = {
     "schema": 1, "version": VERSION, "build": BUILD, "commit": E["SHA"],
@@ -120,33 +124,50 @@ with open(os.path.join(out, "manifest.json"), "w", encoding="utf-8") as f:
     json.dump(manifest, f, ensure_ascii=False, indent=2)
 
 # ---------- Notas ----------
-LABEL = {"breaking": "Cambios incompatibles", "security": "Seguridad", "feature": "Nuevo", "fix": "Correcciones", "perf": "Rendimiento", "other": "Otros"}
+LABEL = {"breaking": "Breaking changes", "security": "Security", "feature": "New", "fix": "Fixes", "perf": "Performance", "other": "Other"}
 ICON = {"ok": "✅", "warn": "⚠️", "fail": "❌", "skipped": "➖"}
-n = [f"UltraConsole **{VERSION}**, compilación **{BUILD}** · commit [`{E['SHA'][:10]}`]({BASE}/commit/{E['SHA']})", ""]
+n = [f"UltraConsole **{VERSION}** · commit [`{E['SHA'][:10]}`]({BASE}/commit/{E['SHA']})", ""]
+if FIRST:
+    n += ["First release of UltraConsole: a free, self-hosted panel to run Minecraft servers on Linux, on one machine or several.", "",
+          "### Highlights", "",
+          "- Create and manage Paper, Purpur, Folia, Spigot, Velocity and BungeeCord servers, with the right Java installed for each version.",
+          "- Live console, file manager, plugins, worlds, datapacks, players, backups and scheduled tasks.",
+          "- Proxy networks with Velocity or BungeeCord, and transfers between servers and machines.",
+          "- Remote machines: install the agent on another VPS and manage it from the same panel.",
+          "- Team accounts with roles and permissions enforced by the server, two-factor authentication and an audit log.",
+          "- HTTPS with Let's Encrypt, behind a reverse proxy, or plain IP and port.",
+          "- Update checks every 6 hours. Installing an update is always two commands you run yourself; the installer backs up and rolls back on failure.",
+          "",
+          "### Install", "",
+          "```sh",
+          f"curl -fLo ultraconsole {DL}/ultraconsole-linux-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')",
+          "chmod +x ultraconsole && sudo ./ultraconsole install",
+          "```", ""]
 if breaking:
-    n += ["> [!WARNING]", "> Esta versión trae cambios incompatibles y no se instala sola: hay que instalarla desde Ajustes del panel.", ">"]
+    n += ["> [!WARNING]", "> This release has breaking changes. Read them before installing it.", ">"]
     n += [f"> - {b}" for b in breaking] + [""]
-for t in ("security", "feature", "fix", "perf", "other"):
-    items = [c for c in changes if c["type"] == t]
-    if items:
-        n += [f"### {LABEL[t]}", ""] + [f"- {c['text']}" + (f" (#{c['pr']})" if c.get("pr") else "") for c in items] + [""]
-if not changes:
-    n += ["Sin cambios visibles: mantenimiento interno.", ""]
-n += ["### Revisiones", "", "| | Revisión | Resultado | Informe |", "|---|---|---|---|"]
+if not FIRST:
+    for t in ("security", "feature", "fix", "perf", "other"):
+        items = [c for c in changes if c["type"] == t]
+        if items:
+            n += [f"### {LABEL[t]}", ""] + [f"- {c['text']}" + (f" (#{c['pr']})" if c.get("pr") else "") for c in items] + [""]
+    if not changes:
+        n += ["No user-facing changes: internal maintenance.", ""]
+n += ["### Checks", "", "| | Check | Result | Report |", "|---|---|---|---|"]
 for c in checks:
-    link = f"[ver]({c['url']})" if c.get("url") else "—"
+    link = f"[view]({c['url']})" if c.get("url") else "—"
     n.append(f"| {ICON[c['status']]} | {c['name']} | {c['summary']} | {link} |")
-n += ["", f"Todo esto se ejecutó en [este build de GitHub Actions]({E.get('RUN_URL')}).", "", "### Archivos", "", "| Archivo | SHA-256 |", "|---|---|"]
+n += ["", f"All of this ran in [this GitHub Actions build]({E.get('RUN_URL')}).", "", "### Files", "", "| File | SHA-256 |", "|---|---|"]
 n += [f"| `{name}` | `{h}` |" for name, h in sorted(sums.items())]
-n += ["", "### Verificar", "", "```sh",
+n += ["", "### Verify", "", "```sh",
       "sha256sum -c SHA256SUMS --ignore-missing",
       f"gh attestation verify ultraconsole-linux-amd64 --repo {REPO}",
       "```", "",
-      "`manifest.json` está firmado con Ed25519 (`manifest.json.sig`). El panel lleva la clave pública dentro del binario y no instala nada cuya firma o SHA-256 no coincidan."]
+      "`manifest.json` is signed with Ed25519 (`manifest.json.sig`). The panel ships the public key inside the binary and only trusts a manifest with a valid signature."]
 with open(os.path.join(out, "NOTES.md"), "w", encoding="utf-8") as f:
     f.write("\n".join(n) + "\n")
 
 print(json.dumps(checks, ensure_ascii=False, indent=2))
 failed = [c["name"] for c in checks if c["status"] == "fail"]
 if failed:
-    sys.exit("No se publica: fallaron " + ", ".join(failed))
+    sys.exit("Not published, failed checks: " + ", ".join(failed))

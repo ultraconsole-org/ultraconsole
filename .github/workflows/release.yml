@@ -1,7 +1,8 @@
 name: Release
 
-# Cada cambio en master publica una versión. Los escaneos corren en paralelo y la versión solo se publica si
-# ninguno falla. El manifiesto se firma con Ed25519: el panel verifica firma y SHA-256 antes de instalar.
+# Cada versión de VERSION se publica una sola vez, como vX.Y.Z, cuando llega a master. Si esa versión ya está
+# publicada, no se hace nada. Los escaneos corren en paralelo y la versión solo se publica si ninguno falla. El
+# manifiesto se firma con Ed25519.
 
 on:
   push:
@@ -22,6 +23,7 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       build: ${{ steps.v.outputs.build }}
       tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,32 +34,44 @@ jobs:
           v=$(tr -d '[:space:]' < VERSION)
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "build=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
-          echo "tag=v$v-build.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$v" > /dev/null; then
+            echo "v$v ya está publicada: sube VERSION para publicar otra."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.v.outputs.publish == 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: design/components/package-lock.json
       - uses: actions/setup-go@v5
+        if: steps.v.outputs.publish == 'true'
         with:
           go-version-file: app/go.mod
           cache-dependency-path: app/go.sum
       - name: Interfaz
+        if: steps.v.outputs.publish == 'true'
         working-directory: design/components
         run: npm ci && npm run build
       - name: Binarios
+        if: steps.v.outputs.publish == 'true'
         working-directory: app
         run: |
           cp -r ../design/components/dist/* internal/web/dist/
           go vet ./...
           make go-release VERSION=${{ steps.v.outputs.version }} BUILD=${{ steps.v.outputs.build }} COMMIT=${{ github.sha }} DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       - name: Código fuente y SHA-256
+        if: steps.v.outputs.publish == 'true'
         run: |
           mkdir -p out
           mv app/dist/ultraconsole-linux-amd64 app/dist/ultraconsole-linux-arm64 out/
           git archive --format=tar.gz --prefix=ultraconsole-${{ steps.v.outputs.version }}/ -o out/ultraconsole-${{ steps.v.outputs.version }}-source.tar.gz HEAD
           cd out && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: steps.v.outputs.publish == 'true'
         with:
           name: dist
           path: out/
@@ -65,6 +79,7 @@ jobs:
 
   attest:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -87,6 +102,7 @@ jobs:
 
   sha256:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -104,6 +120,7 @@ jobs:
 
   govulncheck:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,6 +145,7 @@ jobs:
 
   trivy:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -197,7 +215,7 @@ jobs:
         run: |
           gh release create "${{ needs.build.outputs.tag }}" \
             --target "${{ github.sha }}" \
-            --title "UltraConsole ${{ needs.build.outputs.version }} (compilación ${{ needs.build.outputs.build }})" \
+            --title "UltraConsole ${{ needs.build.outputs.version }}" \
             --notes-file out/NOTES.md --latest \
             out/ultraconsole-linux-amd64 out/ultraconsole-linux-arm64 out/*-source.tar.gz \
             out/SHA256SUMS out/manifest.json out/manifest.json.sig out/report-*

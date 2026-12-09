@@ -30,7 +30,6 @@ type Answers struct {
 	ServersDir            string
 	OpenFirewall          bool
 	NoHelper              bool
-	AutoUpdate            bool
 }
 
 var (
@@ -136,7 +135,7 @@ func domainReachesHere(domain string) error {
 
 // Ask hace las preguntas en la terminal.
 func Ask() (Answers, error) {
-	a := Answers{HTTPS: config.HTTPSNone, ServersDir: config.Default().ServersDir, AutoUpdate: true}
+	a := Answers{HTTPS: config.HTTPSNone, ServersDir: config.Default().ServersDir}
 	var repeat, port = "", "8800"
 	if !PortFree(8800) {
 		port = ""
@@ -198,13 +197,6 @@ func Ask() (Answers, error) {
 			}),
 		),
 		huh.NewGroup(
-			huh.NewConfirm().Title("¿Descargar las versiones nuevas automáticamente?").
-				Description("Cada 6 horas el panel revisa si hay una versión estable nueva en GitHub. Si la hay, la descarga y\n"+
-					"verifica su firma digital y su SHA-256. Instalarla es siempre un comando que ejecutas tú: el panel lo\n"+
-					"muestra listo en Ajustes del panel → Actualizaciones. Se puede cambiar después.").
-				Affirmative("Sí, descargarlas").Negative("No, solo avisarme").Value(&a.AutoUpdate),
-		),
-		huh.NewGroup(
 			huh.NewConfirm().Title("El firewall (ufw) está activo. ¿Abro los puertos del panel?").Affirmative("Sí").Negative("No").Value(&a.OpenFirewall),
 		).WithHideFunc(func() bool { return !ufw || a.HTTPS == config.HTTPSProxy }),
 	).WithTheme(theme()).WithKeyMap(keys())
@@ -230,7 +222,6 @@ func (a Answers) ToConfig() *config.Config {
 	c.HTTPS = a.HTTPS
 	c.Domain = a.Domain
 	c.ServersDir = a.ServersDir
-	c.NoAutoUpdate = !a.AutoUpdate
 	switch a.HTTPS {
 	case config.HTTPSAuto:
 		c.Listen = "0.0.0.0:443"
@@ -301,11 +292,6 @@ func Summary(a Answers) {
 	}
 	if a.OpenFirewall {
 		rows = append(rows, [2]string{"Firewall", "abrir puertos en ufw"})
-	}
-	if a.AutoUpdate {
-		rows = append(rows, [2]string{"Versiones", "se descargan y verifican solas"})
-	} else {
-		rows = append(rows, [2]string{"Versiones", "solo aviso"})
 	}
 	fmt.Println()
 	for _, r := range rows {
